@@ -10,11 +10,13 @@ hooks:
   - name: transfer_log
   - name: drop_class
   - name: provenance
+    id: source-module-provenance
     args:
       res: 3s
       output: "%name%_%batch_name%_provenance.tif"
 
   - name: source_masks
+    id: source-module-masks
     args:
       res: 3s
       output: "%name%_%batch_name%_sources.vrt"
@@ -31,6 +33,7 @@ hooks:
       # state_fn: "%name%_%batch_name%_state.tif"
 
   - name: stack_provenance
+    id: multi-stack-provenance
     args:
       storage: disk
       output: "%name%_%batch_name%_stack_sources.vrt"
@@ -38,61 +41,19 @@ hooks:
       group_by: MODULE/WEIGHT
 
   - name: focus_sink
+    id: focus-on-stack
     args:
       target: multi_stack
 
   - name: raster_stream
+    id: stream-multi-stack
     args:
       stream_type: raster
       chunk_size: 2048
       stage: collection
 
-  # --- Testing MS-QUALITY ---
-  # - name: ms_support_weight
-  #   args:
-  #     radius: 5
-  #     floor: 0.6
-  #     power: 0.5
-  #     min_neighbors: 4
-
-  # - name: ms_consistency_weight
-  #   args:
-  #     radius: 5
-  #     method: mad
-  #     min_count: 1
-  #     max_count: 4
-  #     sigma: 3
-  #     max_residual: 20
-  #     floor: 0.6
-  #     min_neighbors: 8
-
-  # --- Testing BLEND ---
-  # - name: ms_blend
-  #   args:
-  #     weight_threshold: 1.0
-  #     blend_dist: 60
-
-  # - name: ms_blend
-  #   args:
-  #     weight_threshold: 0.5
-  #     blend_dist: 60
-
-  # - name: ms_blend
-  #   args:
-  #     weight_threshold: 0.25
-  #     blend_dist: 60
-
-  # # Save the blended stack without breaking the active raster stream.
-  # - name: raster_write
-  #   args:
-  #     suffix: _final_blend
-  #     artifact_id: blended_checkpoint
-
-  # - name: focus_sink
-  #   args:
-  #     target: blended_checkpoint
-
   - name: ms_binary_cudem
+    id: multi-stack-binary-cudem
     args:
       resolutions: 3s/9s/15s
       weights:
@@ -111,34 +72,41 @@ hooks:
       output: "%name%_%batch_name%.tif"
 
   - name: focus_sink
+    id: focus-on-cudem
     args: {target: "ms_binary_cudem"}
 
   - name: raster_metadata
+    id: cudem-metadata
     args:
       tags: "Project=Coastal Relief Model,Version=6,Author=NCEI"
       bands: "Elevation (meters)"
 
   - name: format_cog
+    id: cudem-to-cog
     args:
       overviews: 2/4/8/16/32
       resampling: average
 
   - name: viz_geoshade
+    id: cudem-hillshade
     args:
       output: "%name%_%batch_name%_hs.tif"
       cmap: coastal_relief
       cog: true
 
   - name: cleanup_tmp
+    id: cleanup-tmp-files
     args: {"target_dir": "tmp"}
 
   - name: copy_artifact
+    id: copy-cudem-to-delivery
     args:
       target_dir: "%outdir%/delivery"
       match:
         - "%name%_%batch_name%.tif"
 
   - name: copy_artifact
+    id: copy-hillshade-to-delivery
     args:
       target_dir: "%outdir%/delivery/hs"
       match:
