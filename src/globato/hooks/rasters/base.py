@@ -606,8 +606,19 @@ class RasterHook(FetchHook):
         """Applies chunked processing to a file block-by-block."""
         with rasterio.open(src_path) as src:
             self.barrier_geoms = self._get_barrier_geometries(src.transform)
-            profile = src.profile.copy()
-            profile = self.modify_profile(profile)
+            profile = self.modify_profile(src.profile.copy())
+            if src.driver == "VRT":
+                if os.path.realpath(dst_path) in map(os.path.realpath, src.files):
+                    raise ValueError(
+                        "VRT filter output must be separate from its inputs"
+                    )
+                # A source-backed VRT cannot store the filtered pixels.
+                profile["driver"] = "GTiff"
+                if profile.get("predictor") == 3 and profile["dtype"] not in (
+                    "float32",
+                    "float64",
+                ):
+                    profile.pop("predictor")  # Use the default for non-float data.
 
             with rasterio.open(dst_path, "w", **profile) as dst:
                 copy_metadata(src, dst)
