@@ -240,7 +240,7 @@ def test_buffer_and_cut_position_in_mr_globato_is_unchanged():
 
 def test_buffer_and_cut_still_sees_a_raster_cut_after_format_cog():
     config = _config()
-    config["global_hooks"].append({"name": "raster_cut"})
+    config["global_hooks"].append({"name": "raster_cut", "id": "buffer-cut-region"})
 
     config = RegionBufferModifier(pct=20).apply(config)
 

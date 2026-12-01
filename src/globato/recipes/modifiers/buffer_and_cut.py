@@ -125,7 +125,7 @@ class RegionBufferModifier(BaseModifier):
             len(global_hooks),
         )
         # valid = "raster_cut" not in hook_names
-        valid = "buffer-crop-dem" not in hook_ids
+        valid = "buffer-cut-region" not in hook_ids
 
         if not valid and not self.force:
             logger.warning(
