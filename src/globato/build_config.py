@@ -173,10 +173,6 @@ def build_dem_overrides(
         ),
         steps=steps,
         weights=_auto_dem_weights(tiers),
-        previous_tier_mode="points",
-        previous_tier_resampling="bilinear",
-        bathy_max_z=DEFAULT_BATHY_MAX_Z,
-        algos="raster_fill",
         blend_dists=_normalized_blend_dists("0", len(tiers)),
     )
 

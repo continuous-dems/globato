@@ -385,7 +385,8 @@ def process_build(
     ]
 
     parsed_modifiers.extend(parse_hook_string(m) for m in modifier)
-    parsed_schemas = [s for s in schema]
+    parsed_schemas = [{"name": "globato-dem"}]
+    parsed_schemas.extend({"name": name} for name in schema if name != "globato-dem")
 
     config = make_pipeline_config(
         modules,
