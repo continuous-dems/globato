@@ -17,7 +17,6 @@ import logging
 
 from fetchez.utils import (
     parse_hook_string,
-    str2inc,
 )
 from fetchez.recipe import Recipe
 from fetchez.spatial import parse_region
@@ -27,9 +26,13 @@ from fetchez.cli.pipeline import (
     PipelineExecutor,
     organize_pipeline_commands,
     make_pipeline_config,
+    _parse_component_overrides,
+    _parse_bundle_selectors,
+    _PRESET_OVERRIDE_HELP,
 )
 
 from globato.utils import is_globato_source, is_globato_build_preset
+from globato.build_config import build_dem_overrides
 
 
 logger = logging.getLogger(__name__)
@@ -39,323 +42,39 @@ logger = logging.getLogger(__name__)
 CONTEXT_SETTINGS = dict(max_content_width=220)
 
 
-def add_component_options(options):
-    def decorator(func):
-        for option in reversed(options):
-            config = dict(option)
-            param_decls = config.pop("param_decls")
-            func = click.option(*param_decls, **config)(func)
-        return func
+def make_globato_preset_command(name, preset):
+    """DEM preset selection with the same --set/--select syntax as Fetchez."""
 
-    return decorator
+    @click.command(
+        name=name,
+        help=preset.get("description", ""),
+        epilog=_PRESET_OVERRIDE_HELP,
+        cls=FetchezMainCommand,
+    )
+    @click.option(
+        "--select",
+        multiple=True,
+        metavar="KEY=VALUE",
+        help="Select preset hooks by configuration value (repeatable).",
+    )
+    @click.option(
+        "--set",
+        "set_values",
+        multiple=True,
+        metavar="PATH=VALUE",
+        help="Override a hook: hooks[id=NAME].args.KEY=VALUE (repeatable).",
+    )
+    def command(select, set_values):
+        result = {"type": "build_preset", "preset": name}
+        selectors = _parse_bundle_selectors(select)
+        overrides = _parse_component_overrides(set_values)
+        if selectors:
+            result["select"] = selectors
+        if overrides:
+            result["overrides"] = overrides
+        return result
 
-
-class MRGlobatoAdapter:
-    preset = "mr-globato"
-    description = "Multi Resolution GLOBATO DEM Generation"
-
-    defaults = {
-        "stack_strategy": "mixed",
-        "stack_weights": "auto",
-        "dem_weights": "auto",
-        "previous_tier_mode": "points",
-        "previous_tier_resampling": "bilinear",
-        "bathy_max_z": "ocean:-0.01,river:0,lake:None,wetland:0,estuary:0",
-        "algos": "raster_fill",
-        "blend_dists": "0",
-    }
-
-    cli_options = [
-        {
-            "param_decls": ["--stack-strategy"],
-            "type": click.Choice(
-                ["mean", "weighted_mean", "mixed", "supercede"],
-                case_sensitive=False,
-            ),
-            "default": "mixed",
-            "show_default": True,
-            "help": "MultiStack source accumulation strategy.",
-        },
-        {
-            "param_decls": ["--stack-weights"],
-            "default": "auto",
-            "help": "MultiStack source comptetion thresholds",
-        },
-        {
-            "param_decls": ["--dem-weights"],
-            "default": "auto",
-            "help": "Binary CUDEM resolution-admission thresholds",
-        },
-        {
-            "param_decls": ["--previous-tier-mode"],
-            "default": "points",
-            "type": click.Choice(
-                ["points", "raster"],
-                case_sensitive=False,
-            ),
-            "help": "Binary CUDEM previous-tier handoff mode.",
-        },
-        {
-            "param_decls": ["--previous-tier-resampling"],
-            "type": click.Choice(
-                ["nearest", "bilinear", "cubic", "cubic_spline", "lanczos"],
-                case_sensitive=False,
-            ),
-            "default": "bilinear",
-            "help": "Binary CUDEM previous-tier resampling method..",
-        },
-        {
-            "param_decls": ["--algos"],
-            "default": None,
-            "help": "Binary CUDEM interpolation hook(s), slash-separated (default: raster_fill).",
-        },
-        {
-            "param_decls": ["--blend-dists", "--blend"],
-            "default": None,
-            "help": "Optional per-tier Binary CUDEM transition distances (default: zero).",
-        },
-        {
-            "param_decls": ["--bathy-max-z"],
-            "type": str,
-            "default": None,
-            "help": "Bathymetry cap (number or topology rules).",
-        },
-    ]
-
-    DEFAULT_STACK_WEIGHTS = [
-        4.0,
-        3.0,
-        2.0,
-        1.0,
-        0.75,
-        0.5,
-        0.4,
-        0.3,
-        0.25,
-        0.2,
-        0.1,
-    ]
-
-    # Binary CUDEM uses a deliberately coarser quality vocabulary than mixed-mode
-    # MultiStack.  These thresholds describe the resolution at which surviving
-    # observations become direct constraints, not source-to-source competition.
-    DEM_WEIGHT_SCALE = [2.0, 1.0, 0.5, 0.25, 0.1]
-
-    @staticmethod
-    def _parse_weights(value):
-        """Normalize slash-delimited or iterable weight thresholds."""
-        if value is None:
-            return []
-        if isinstance(value, str):
-            values = [item for item in value.split("/") if item.strip()]
-        else:
-            values = list(value)
-        return sorted((float(item) for item in values), reverse=True)
-
-    @staticmethod
-    def _format_inc(value, template=None):
-        """Format a numeric increment as a parseable Fetchez resolution string.
-
-        When the requested increment uses arc-second syntax, preserve that syntax
-        throughout the generated Binary CUDEM resolution ladder.
-        """
-        value = float(value)
-
-        if isinstance(template, str):
-            units = template.strip().lower()[-1:]
-
-            if units == "s":
-                arcseconds = value * 3600.0
-                nearest_integer = round(arcseconds)
-                if abs(arcseconds - nearest_integer) < 1e-6:
-                    arcseconds = float(nearest_integer)
-                return f"{arcseconds:.12g}s"
-            if units == "t":
-                return f"{value * 111320.0:.12g}t"
-
-        return f"{value:.12g}"
-
-    @staticmethod
-    def _auto_resolutions(increment, max_tiers=6):
-        """Build a factor-of-three resolution ladder through the coarse tier."""
-        base_res = str2inc(increment)
-        is_arcseconds = isinstance(increment, str) and increment.lower().endswith("s")
-        target_max_res = str2inc("15s") if is_arcseconds or base_res < 1 else 500.0
-
-        resolutions = [base_res]
-        while resolutions[-1] < target_max_res and len(resolutions) < max_tiers:
-            next_res = resolutions[-1] * 3.0
-            if next_res >= target_max_res:
-                if abs(resolutions[-1] - target_max_res) > 1e-12:
-                    resolutions.append(target_max_res)
-                break
-            resolutions.append(next_res)
-
-        return resolutions
-
-    @classmethod
-    def _auto_dem_weights(cls, resolutions):
-        """Choose DEM-admission tiers independently from MultiStack mixed tiers."""
-        num_steps = max(0, len(resolutions) - 1)
-        if num_steps == 0:
-            return []
-
-        if num_steps <= len(cls.DEM_WEIGHT_SCALE):
-            return cls.DEM_WEIGHT_SCALE[-num_steps:]
-
-        # Extremely fine/custom products can extend the high end without changing
-        # the familiar 0.5/0.25/0.1 coarse admission tiers.
-        weights = list(cls.DEM_WEIGHT_SCALE)
-        next_weight = weights[0] * 2.0
-        while len(weights) < num_steps:
-            weights.insert(0, next_weight)
-            next_weight *= 2.0
-        return weights
-
-    @classmethod
-    def _auto_stack_weights(cls):
-        """Fine-grained competition tiers for mixed-mode source reduction."""
-        return list(cls.DEFAULT_STACK_WEIGHTS)
-
-    @staticmethod
-    def _default_blend_distances(resolutions, previous_tier_mode):
-        """Return conservative strategy-specific Binary CUDEM blend defaults."""
-        if previous_tier_mode == "points":
-            # Point handoff already blends through the tier interpolation itself.
-            return [0] * len(resolutions)
-
-        # Raster handoff may still benefit from reopening a small transition zone.
-        count = len(resolutions)
-        return [2 * (2**power) for power in reversed(range(count))]
-
-    @classmethod
-    def make_command(cls):
-        help_text = cls.description
-
-        @click.command(
-            name=cls.preset,
-            help=help_text,
-            hidden=False,
-            cls=FetchezMainCommand,
-        )
-        # @add_options(cls.cli_args)
-        @add_component_options(cls.cli_options)
-        def dynamic_preset_cmd(**kwargs):
-            return {
-                "type": "build_preset",
-                "preset": cls.preset,
-                "args": kwargs,
-            }
-
-        return dynamic_preset_cmd
-
-    @classmethod
-    def compile(cls, *, increment, target_srs, nodata, options):
-        """Build fully resolved hook overrides, independently of preset YAML defaults.
-
-        The preset defines hook order and output policy. The adapter owns dynamic
-        resolutions and the standard no-blend/raster-fill interpolation policy.
-        Explicit component CLI options take precedence over these defaults.
-        """
-        options = {
-            **cls.defaults,
-            **{k: v for k, v in (options or {}).items() if v is not None},
-        }
-        overrides = {}
-
-        def update(name, **args):
-            overrides.setdefault(name, {}).update(args)
-
-        if increment is None:
-            raise ValueError("mr-globato requires a target --increment/-E")
-
-        for hook_name in (
-            "provenance",
-            "source_masks",
-            "multi_stack",
-            "side_stack",
-            "stack_combine",
-        ):
-            update(hook_name, res=increment)
-        if target_srs is not None:
-            for hook_name in ("multi_stack", "side_stack", "stack_combine"):
-                update(hook_name, crs=target_srs)
-
-        if nodata is not None:
-            update("multi_stack", nodata=nodata)
-
-        tiers = cls._auto_resolutions(increment)
-        resolutions = "/".join(cls._format_inc(v, increment) for v in tiers)
-        steps = len(tiers) - 1
-
-        stack_weights = options["stack_weights"]
-        stack_weights = (
-            cls._auto_stack_weights()
-            if str(stack_weights).lower() == "auto"
-            else cls._parse_weights(stack_weights)
-        )
-        for hook_name in ("multi_stack", "stack_combine"):
-            update(
-                hook_name,
-                strategy=options["stack_strategy"],
-                weight_threshold="/".join(map(str, stack_weights)),
-            )
-
-        dem_weights = options["dem_weights"]
-        dem_weights = (
-            cls._auto_dem_weights(tiers)
-            if str(dem_weights).lower() == "auto"
-            else cls._parse_weights(dem_weights)
-        )
-        if len(dem_weights) != steps:
-            raise ValueError(
-                f"Expected {steps} DEM weights for {len(tiers)} tiers, got {len(dem_weights)}"
-            )
-
-        mode = options["previous_tier_mode"].lower()
-        if mode not in {"points", "raster"}:
-            raise ValueError("previous_tier_mode must be points or raster")
-
-        # Blending is opt-in for BOTH handoff modes. An explicit CLI override
-        # may supply a scalar, a single repeated value or per-tier values.
-        blend = options.get("blend_dists")
-        if blend is None:
-            blend = "0"
-        blend_values = blend.split("/") if isinstance(blend, str) else list(blend)
-        if len(blend_values) == 1:
-            blend_values *= len(tiers)
-        if len(blend_values) != len(tiers):
-            raise ValueError(
-                f"Expected 1 or {len(tiers)} blend distances, got {len(blend_values)}"
-            )
-        blend_values = [int(v) for v in blend_values]
-        if any(v < 0 for v in blend_values):
-            raise ValueError("blend distances must not be negative")
-
-        algos = options.get("algos") or "raster_fill"
-        if isinstance(algos, (tuple, list)):
-            algos = "/".join(map(str, algos))
-        if not str(algos).strip():
-            raise ValueError("algos cannot be empty")
-
-        update(
-            "ms_binary_cudem",
-            resolutions=resolutions,
-            steps=steps,
-            weights=dem_weights,
-            previous_tier_mode=mode,
-            previous_tier_resampling=options["previous_tier_resampling"],
-            bathy_max_z=options["bathy_max_z"],
-            algos=algos,
-            blend_dists="/".join(map(str, blend_values)),
-        )
-
-        return [{"name": name, "args": args} for name, args in overrides.items()]
-
-
-GLOBATO_PRESET_ADAPTERS = {
-    "mr-globato": MRGlobatoAdapter,
-}
+    return command
 
 
 class GlobatoPipelineExecutor(PipelineExecutor):
@@ -366,23 +85,30 @@ class GlobatoPipelineExecutor(PipelineExecutor):
         return is_globato_source(bundle)
 
     def preset_allowed(self, name, preset):
-        return True
+        return not is_globato_build_preset(preset)
 
     def hook_allowed(self, name, meta):
         return True
 
     def get_command(self, ctx, name):
         PresetRegistry.load_all()
-        preset_def = PresetRegistry.get_yaml(name)
+        preset = PresetRegistry.get_yaml(name)
 
-        if preset_def and is_globato_build_preset(preset_def):
-            adapter = GLOBATO_PRESET_ADAPTERS.get(name)
-            if adapter is None:
-                return None
-
-            return adapter.make_command()
+        if preset and is_globato_build_preset(preset):
+            return make_globato_preset_command(name, preset)
 
         return super().get_command(ctx, name)
+
+    def list_commands(self, ctx):
+        """Include the DEM presets excluded from regular preset commands."""
+        names = set(super().list_commands(ctx))
+        PresetRegistry.load_all()
+        names.update(
+            name
+            for name, preset in PresetRegistry.get_registry().items()
+            if is_globato_build_preset(preset)
+        )
+        return sorted(names)
 
     def format_commands(self, ctx, formatter):
         PresetRegistry.load_all()
@@ -533,8 +259,8 @@ def build_cmd(
         attached only to the preceding module or bundle and can be used to
         customize how that source is processed before it enters the DEM workflow.
 
-    Use `globato build <DEM-method> --help` to inspect the options exposed by a
-    particular DEM build method.
+    Use `globato build <DEM-method> --help` for --set/--select syntax.
+    DEM settings from --increment are defaults; explicit --set takes priority.
 
     Use the Fetchez module, bundle, hook, and preset discovery commands to inspect
     the components that can be composed into a workflow.
@@ -611,33 +337,37 @@ def process_build(
         build_preset = {
             "type": "build_preset",
             "preset": "mr-globato",
-            "args": {},
         }
 
-    adapter_cls = GLOBATO_PRESET_ADAPTERS.get(build_preset.get("preset"))
-    if adapter_cls is None:
-        raise click.UsageError(
-            f"No Globato build adapter is registered for "
-            f"'{build_preset.get('preset')}'."
+    preset_name = build_preset["preset"]
+    preset_def = PresetRegistry.resolve(preset_name)
+    if not is_globato_build_preset(preset_def):
+        raise click.UsageError(f"'{preset_name}' is not a Globato DEM build preset.")
+
+    # Fetchez applies preset-level --select before expanding nested hooks.
+    # Resolve the same chain here so the generated overrides address exactly
+    # the hooks that Recipe.compile() will see.
+    preset_reference = {"preset": preset_name}
+    if build_preset.get("select"):
+        preset_reference["select"] = build_preset["select"]
+    expanded_hooks = PresetRegistry.expand_hooks([preset_reference])
+
+    try:
+        preset_overrides = build_dem_overrides(
+            expanded_hooks,
+            increment=increment,
+            target_srs=t_srs,
+            nodata=nodata,
+            overrides=build_preset.get("overrides"),
         )
+    except (ValueError, TypeError) as exc:
+        raise click.UsageError(str(exc)) from exc
 
-    preset_overrides = adapter_cls.compile(
-        increment=increment,
-        target_srs=t_srs,
-        nodata=nodata,
-        options=build_preset.get("args", {}),
-    )
+    global_preset = dict(preset_reference)
+    if preset_overrides:
+        global_preset["overrides"] = preset_overrides
+    global_hooks = [global_preset]
 
-    global_hooks = [
-        {
-            "preset": build_preset["preset"],
-            "args": preset_overrides,
-        },
-    ]
-
-    # modules = [cmd for cmd in commands if cmd.pop("type", None) == "module"]
-    # presets = [cmd for cmd in commands if cmd.get("type") == "preset"]
-    # parsed_modifiers = [parse_hook_string(m) for m in modifier]
     parsed_modifiers = [
         {
             "name": "ensure-spatial-claim",

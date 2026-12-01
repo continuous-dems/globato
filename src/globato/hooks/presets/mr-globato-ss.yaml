@@ -1,5 +1,5 @@
-name: mr-globato-test
-description: "The standard Multi-Resolution Global Bathymetry and Topography pipeline."
+name: mrs-globato
+description: "The standard Multi-Resolution Global Bathymetry and Topography pipeline using SideStacks."
 tags:
   - globato-dem
   - dem
@@ -45,12 +45,6 @@ hooks:
       output: stack_sources.vrt
       vector_output: stack_sources.gpkg
       group_by: MODULE/WEIGHT
-  # - name: stack_provenance
-  #   args:
-  #     storage: disk
-  #     output: "%name%_%batch_name%_stack_sources.vrt"
-  #     vector_output: "%name%_%batch_name%_sm.gpkg"
-  #     group_by: MODULE/WEIGHT
 
   - name: focus_sink
     args:
