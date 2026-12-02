@@ -13,6 +13,13 @@ from rasterio.windows import Window
 from .io import write, sha, digest
 
 
+# Per SourcePool (one per worker process). A block touches hundreds of sources
+# on dense multibeam tiles; with fewer handles or less cache, sources are
+# reopened and decompressed again within the same block.
+WINDOW_CACHE_BYTES = 512 * 1024 * 1024
+OPEN_DATASETS = 512
+
+
 class SourcePool:
     def __init__(self, inventory):
         self.inv = inventory
@@ -30,12 +37,15 @@ class SourcePool:
             for g in [*self.groups, None]
         }
         self.open = OrderedDict()
-        # At most 32 MiB of decoded source measurements, reused only inside one
-        # processing window. A different window clears this cache entirely.
+        # Decoded source measurements, reused only inside one processing window
+        # (a different window clears it). A block reads every source twice
+        # (group values, then per-source decisions), so the cache must hold a
+        # whole block's sources: ~630 KB each for a 264x264 window, ~200 MB for
+        # 300 sources. The limit is only a ceiling.
         self._window_key = None
         self._window_cache = OrderedDict()
         self._window_cache_bytes = 0
-        self._window_cache_limit = 32 * 1024 * 1024
+        self._window_cache_limit = WINDOW_CACHE_BYTES
         self.source_read_count = 0
         self.source_cache_hits = 0
         # Native context blocks are 256x256. Missing index means ordinary reads.
@@ -101,7 +111,7 @@ class SourcePool:
         key = (str(path), mode)
         if key not in self.open:
             self.open[key] = rasterio.open(path, mode)
-            while len(self.open) > 40:
+            while len(self.open) > OPEN_DATASETS:
                 self.open.popitem(last=False)[1].close()
         self.open.move_to_end(key)
         return self.open[key]
