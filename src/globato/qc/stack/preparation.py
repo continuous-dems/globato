@@ -282,6 +282,21 @@ def _accepted_stream(rec, masks, target):
     )
 
 
+def _write_accepted_job(job):
+    return str(write_accepted(*job))
+
+
+def _write_all_accepted(jobs, workers):
+    """write_accepted for every job; sources are independent, so in parallel."""
+    workers = min(int(workers or 1), len(jobs))
+    if workers <= 1:
+        return [Path(_write_accepted_job(job)) for job in jobs]
+    from .parallel import process_pool
+
+    with process_pool(workers) as executor:
+        return [Path(p) for p in executor.map(_write_accepted_job, jobs, chunksize=1)]
+
+
 def write_accepted(rec, masks, target, signature, path):
     """Write one source's accepted measurements as a DEM-grid side-stack."""
     from globato.hooks.sinks.side_stack import SIDESTACK_CACHE_VERSION
@@ -526,21 +541,30 @@ def prepare(qc, module, entries, *, references=(), joint=False):
                 entry.setdefault("artifacts", {})[qc.output_artifact] = published
                 reference_outputs[rec["source_id"]] = published
     by_index = {r["index"]: r for r in records}
+    # Entries without a record have no measurements on the QC grid, so none on
+    # the DEM grid.
+    jobs = [
+        (i, entry, by_index[i]) for i, (_, entry) in enumerate(entries) if i in by_index
+    ]
     written = 0
     with FileLock(str(cache / ".accepted.lock")):
-        for i, (_, entry) in enumerate(entries):
-            rec = by_index.get(i)
-            if rec is None:
-                # No measurements on the QC grid, so none on the DEM grid.
-                continue
+        paths = _write_all_accepted(
+            [
+                (
+                    rec,
+                    {rec["source_id"]: masks[rec["source_id"]]},
+                    stream_target,
+                    signature,
+                    cache
+                    / f"accepted_{tag}"
+                    / (io.digest(rec["source_id"])[:24] + ".tif"),
+                )
+                for _, _, rec in jobs
+            ],
+            qc.workers,
+        )
+        for (_, entry, rec), accepted in zip(jobs, paths):
             artifacts = entry.setdefault("artifacts", {})
-            accepted = write_accepted(
-                rec,
-                masks,
-                stream_target,
-                signature,
-                cache / f"accepted_{tag}" / (io.digest(rec["source_id"])[:24] + ".tif"),
-            )
             written += 1
             artifacts["stack_qc"] = str(receipt)
             artifacts["stack_qc_profile"] = str(profile_path)

@@ -181,6 +181,9 @@ def alignment(source, target):
     return tuple(round(v) for v in ratios), tuple(round(v) for v in offset)
 
 
+_BAND_OFFSETS = np.arange(7)
+
+
 def accepted_stream(
     path, mask_path, target, *, active_blocks=None, source_offset=(0, 0)
 ):
@@ -228,7 +231,8 @@ def accepted_stream(
                 )
                 if top >= bottom or left >= right:
                     continue
-                out = np.zeros((7, height, width), dtype="float64")
+                out = None
+                cells = height * width
                 for sy in range(top, bottom, 256):
                     h = min(256, bottom - sy)
                     rows = (np.arange(sy, sy + h) + oy) // fy - row
@@ -249,25 +253,30 @@ def accepted_stream(
                         ):
                             continue
                         win = Window(sx, sy, w, h)
-                        flags = (
-                            mask.read(1, window=win)
-                            if mask is not None
-                            else np.zeros((h, w), dtype="uint8")
-                        )
-                        if np.any((flags != 0) & (flags != 1)):
-                            raise ValueError("Invalid source rejection flags")
-                        for band in range(7):
-                            values = src.read(band + 1, window=win).astype("float64")
-                            if not np.isfinite(values).all():
-                                raise ValueError(
-                                    "Non-finite additive source statistics"
-                                )
-                            values[flags == 1] = 0
-                            out[band] += np.bincount(
-                                indices,
-                                weights=values.ravel(),
-                                minlength=height * width,
-                            ).reshape(height, width)
+                        # All seven bands in one read: the source is
+                        # pixel-interleaved, so each band read decompressed all
+                        # of them.
+                        values = src.read(window=win).astype("float64", copy=False)
+                        if not np.isfinite(values).all():
+                            raise ValueError("Non-finite additive source statistics")
+                        if mask is not None:
+                            flags = mask.read(1, window=win)
+                            if np.any((flags != 0) & (flags != 1)):
+                                raise ValueError("Invalid source rejection flags")
+                            values[:, flags == 1] = 0
+                        # One bincount for all bands (band b in bins b*cells..):
+                        # each cell sums the same values in the same order as a
+                        # per-band bincount, so the result is identical.
+                        partial = np.bincount(
+                            (indices[None, :] + _BAND_OFFSETS[:, None] * cells).ravel(),
+                            weights=values.reshape(7, -1).ravel(),
+                            minlength=7 * cells,
+                        ).reshape(7, height, width)
+                        if out is None:
+                            out = np.zeros((7, height, width), dtype="float64")
+                        out += partial
+                if out is None:
+                    continue
                 if np.any(out[1] < 0) or np.any(out[2] < 0):
                     raise ValueError("Invalid aggregated count or weight")
                 if np.any(out[1] > 0):
