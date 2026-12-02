@@ -110,6 +110,7 @@ class RegionBufferModifier(BaseModifier):
             global_hooks = []
             config["global_hooks"] = global_hooks
         hook_names = [h.get("name", "").replace("-", "_") for h in global_hooks]
+        hook_ids = [h.get("id", "") for h in global_hooks]
 
         # The buffer only makes sense if something grids the buffered region into a
         # DEM that can be cut back afterwards. Without that, leave the recipe alone.
@@ -144,7 +145,8 @@ class RegionBufferModifier(BaseModifier):
             ),
             len(global_hooks),
         )
-        valid = "raster_cut" not in hook_names
+        # valid = "raster_cut" not in hook_names
+        valid = "buffer-cut-region" not in hook_ids
 
         if not valid and not self.force:
             logger.warning(
@@ -184,6 +186,7 @@ class RegionBufferModifier(BaseModifier):
                 insert_idx,
                 {
                     "name": "raster_crop",
+                    "id": "buffer-crop-dem",
                     "args": {"output": f"{self.outname}.tif"},
                 },
             )
@@ -191,6 +194,7 @@ class RegionBufferModifier(BaseModifier):
                 insert_idx,
                 {
                     "name": "raster_cut",
+                    "id": "buffer-cut-region",
                     "args": {
                         "region": delivery_region.to_list(),
                     },
