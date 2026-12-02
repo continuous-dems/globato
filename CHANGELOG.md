@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0 - 12-02-2026]
+
 ### ADDED
 * Added support for Fetchez's `--set` and `--select` options in `globato build`, allowing individual DEM preset hooks to be customized directly from the CLI.
 * Added resolution-aware DEM preset configuration utilities for automatically generating interpolation tiers, weights, and related processing settings.
