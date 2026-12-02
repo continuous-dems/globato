@@ -10,6 +10,7 @@ execution:
 
 schemas:
   - name: validate-recipe
+  - name: globato-dem
 
 modifiers:
   - name: ensure-spatial-claim
