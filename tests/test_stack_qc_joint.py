@@ -223,10 +223,17 @@ def test_warm_joint_run_reuses_filter_and_order_is_independent(tmp_path, monkeyp
     assert next(receipt.parent.glob("result_*.json")).read_bytes() == original_result
     assert len(list((tmp_path / "qc").glob("*/profile_*.json"))) == 1
     assert receipt.parent.name == key
-    a = next((tmp_path / "cold").glob("stack_*.tif"))
-    b = next((tmp_path / "warm").glob("stack_*.tif"))
-    with rasterio.open(a) as aa, rasterio.open(b) as bb:
-        np.testing.assert_array_equal(aa.read(), bb.read())
+    # Each folder holds the stack and its FusionState, both matching stack_*.tif;
+    # compare them by name, not in directory-listing order.
+    names = sorted(p.name for p in (tmp_path / "cold").glob("stack_*.tif"))
+    assert len(names) == 2
+    assert names == sorted(p.name for p in (tmp_path / "warm").glob("stack_*.tif"))
+    for name in names:
+        with (
+            rasterio.open(tmp_path / "cold" / name) as aa,
+            rasterio.open(tmp_path / "warm" / name) as bb,
+        ):
+            np.testing.assert_array_equal(aa.read(), bb.read())
 
 
 def test_recipe_style_selectors_distinguish_two_invocations(tmp_path):
