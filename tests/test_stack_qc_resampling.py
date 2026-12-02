@@ -9,8 +9,9 @@ from rasterio.transform import from_origin
 from globato.qc.stack.resampling import (
     accepted_stream,
     alignment,
-    context_hooks,
+    nested_increment,
     output_grid,
+    qc_grid,
 )
 from globato.hooks.filters.stack_qc import StackQC
 from globato.hooks.sinks.multi_stack import MultiStackHook
@@ -124,22 +125,29 @@ def test_resolution_rejects_invalid_values(value):
         StackQC(qc_res=value)
 
 
-def test_context_ladder_scales_proportionally_without_changing_final_hooks():
-    stack = MultiStackHook(res="1s", crs="EPSG:4269")
-    interp = BinaryCudemStepDown(resolutions="1s/3s/9s/15s", weights="2/1/.5")
-    original = copy.deepcopy(interp.__dict__)
-    fine, post = context_hooks(stack, [interp], ".111111111111s")
-    assert fine is not stack and fine.res == pytest.approx(1 / 32400)
-    assert post[0].resolutions[0] == fine.res
-    np.testing.assert_allclose(
-        post[0].resolutions, np.array(interp.resolutions) / 9, rtol=1e-11
+def test_working_ladder_scales_proportionally_to_the_qc_grid():
+    interpolation = dict(resolutions="1s/3s/9s/15s", weights="2/1/.5")
+    qc = StackQC(
+        res="1s", crs="EPSG:4269", qc_res=".111111111111s", interpolation=interpolation
     )
-    assert interp.__dict__ == original and stack.res == "1s"
-    assert context_hooks(stack, [interp], None)[0] is stack
-    assert context_hooks(stack, [interp], "1s")[0] is stack
+    assert qc.qc_increment == pytest.approx(1 / 32400)
+    ladder = qc.interpolation_args()["resolutions"]
+    assert ladder[0] == qc.qc_increment
+    np.testing.assert_allclose(
+        ladder,
+        np.array(BinaryCudemStepDown(resolutions="1s/3s/9s/15s").resolutions) / 9,
+        rtol=1e-11,
+    )
+    assert interpolation["resolutions"] == "1s/3s/9s/15s"
+    for same in (None, "1s"):
+        qc = StackQC(
+            res="1s", crs="EPSG:4269", qc_res=same, interpolation=interpolation
+        )
+        assert qc.qc_increment is None
+        assert qc.interpolation_args()["resolutions"] == "1s/3s/9s/15s"
     for invalid in ("2s", ".4s"):
         with pytest.raises(ValueError, match="integer"):
-            context_hooks(stack, [interp], invalid)
+            StackQC(res="1s", crs="EPSG:4269", qc_res=invalid)
 
 
 def test_incompatible_source_grids_and_invalid_masks_fail(tmp_path):
@@ -262,14 +270,12 @@ def test_fractional_arcseconds_are_easy_to_specify():
 
 
 def test_arcseconds_are_rejected_for_projected_grids():
-    stack = MultiStackHook(res=3, crs="EPSG:32611")
-    interp = BinaryCudemStepDown(resolutions="3/9", weights=".5")
+    interpolation = dict(resolutions="3/9", weights=".5")
     with pytest.raises(ValueError, match="projected grid"):
-        context_hooks(stack, [interp], "1/9s")
-    fine, post = context_hooks(stack, [interp], 1)
-    assert fine.res == 1
-    assert post[0].resolutions == [1, 3]
-    assert stack.res == 3
+        StackQC(res=3, crs="EPSG:32611", qc_res="1/9s", interpolation=interpolation)
+    qc = StackQC(res=3, crs="EPSG:32611", qc_res=1, interpolation=interpolation)
+    assert qc.qc_increment == 1
+    assert qc.interpolation_args()["resolutions"] == [1, 3]
 
 
 @pytest.mark.parametrize("crs", ["EPSG:4269", "EPSG:32611"])
@@ -284,33 +290,28 @@ def test_qc_res_rejects_ambiguous_metres_suffixes(crs, value):
 @pytest.mark.parametrize("crs", ["EPSG:4269", "EPSG:4269+5703"])
 @pytest.mark.parametrize("value", [3, "3", 1 / 32400])
 def test_geographic_qc_res_rejects_bare_numbers_even_when_ratio_is_valid(crs, value):
-    stack = MultiStackHook(res=3, crs=crs)
-    interp = BinaryCudemStepDown(resolutions="3/9", weights=".5")
     with pytest.raises(
         ValueError, match="geographic grids require an arcsecond suffix"
     ):
-        context_hooks(stack, [interp], value)
+        nested_increment("3s", value, crs=crs)
 
 
 @pytest.mark.parametrize("value", ["1s", "1/2s", "1/3s", "1/4s", "1/9s", "0.2s"])
 def test_one_arcsecond_dem_accepts_any_integer_subdivision(value):
-    stack = MultiStackHook(res="1s", crs="EPSG:4269")
-    interp = BinaryCudemStepDown(resolutions="1s/3s", weights=".5")
-    fine, _ = context_hooks(stack, [interp], value)
-    from globato.qc.stack.resampling import resolution
-
-    ratio = (1 / 3600) / resolution(fine.res)
-    assert ratio >= 1 and ratio == pytest.approx(round(ratio))
+    fine = nested_increment("1s", value, crs="EPSG:4269")
+    if value == "1s":
+        assert fine is None
+        return
+    ratio = (1 / 3600) / fine
+    assert ratio > 1 and ratio == pytest.approx(round(ratio))
 
 
 @pytest.mark.parametrize(
     "value, ratio", [("0.4s", "2.5"), ("2s", "0.5"), ("1e-309s", "inf")]
 )
 def test_nesting_error_explains_the_actual_dem_grid(value, ratio):
-    stack = MultiStackHook(res="1s", crs="EPSG:4269")
-    interp = BinaryCudemStepDown(resolutions="1s/3s", weights=".5")
     with pytest.raises(ValueError) as error:
-        context_hooks(stack, [interp], value)
+        StackQC(res="1s", crs="EPSG:4269", qc_res=value)
     text = str(error.value)
     assert "final DEM increment (1s)" in text
     assert f"DEM increment / qc_res = {ratio}" in text
@@ -318,12 +319,9 @@ def test_nesting_error_explains_the_actual_dem_grid(value, ratio):
 
 
 def test_projected_nesting_uses_native_linear_units():
-    stack = MultiStackHook(res=30, crs="EPSG:32611")
-    interp = BinaryCudemStepDown(resolutions="30/90", weights=".5")
-    fine, _ = context_hooks(stack, [interp], 3)
-    assert fine.res == 3
+    assert nested_increment(30, 3, crs="EPSG:32611") == 3
     with pytest.raises(ValueError, match="30 metre"):
-        context_hooks(stack, [interp], 4)
+        nested_increment(30, 4, crs="EPSG:32611")
 
 
 @pytest.mark.parametrize("value", [10, 30, "10", "30"])
@@ -376,20 +374,20 @@ def test_half_arcsecond_ratio_rejects_shifted_cell_edges():
 
 
 def test_accepted_decimal_spelling_uses_exact_final_grid_subdivision():
-    stack = MultiStackHook(res="1s", crs="EPSG:4269")
-    interp = BinaryCudemStepDown(resolutions="1s/3s/9s")
-    fraction, _ = context_hooks(stack, [interp], "1/9s")
-    decimal, post = context_hooks(stack, [interp], ".111111111111s")
-    assert decimal.res == fraction.res == (1 / 3600) / 9
-    assert post[0].resolutions[0] == decimal.res
+    fraction = nested_increment("1s", "1/9s", crs="EPSG:4269")
+    decimal = nested_increment("1s", ".111111111111s", crs="EPSG:4269")
+    assert decimal == fraction == (1 / 3600) / 9
+    qc = StackQC(
+        res="1s",
+        crs="EPSG:4269",
+        qc_res=".111111111111s",
+        interpolation=dict(resolutions="1s/3s/9s"),
+    )
+    assert qc.interpolation_args()["resolutions"][0] == decimal
 
 
 @pytest.mark.parametrize("requested", ["1s", "1/9s"])
-def test_explicit_same_or_finer_qc_checks_aoi_crs_before_discovery(requested):
-    from globato.qc.stack.resampling import validate_request
-
-    stack = MultiStackHook(res="1s", crs="EPSG:4269")
-    interp = BinaryCudemStepDown(resolutions="1s/3s", weights=".5")
+def test_explicit_same_or_finer_qc_checks_aoi_crs(requested):
     region = Region(-118.55, -118.50, 33.77, 33.81, srs="EPSG:4326")
     with pytest.raises(ValueError, match="AOI CRS must match"):
-        validate_request(requested, region, [stack, interp])
+        qc_grid("1s", requested, "EPSG:4269", region)

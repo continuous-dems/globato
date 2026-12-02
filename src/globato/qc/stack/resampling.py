@@ -4,7 +4,6 @@ No interpolation here: sum all seven additive bands for each original source
 onto aligned, integer-nested output cells before native stacking across sources.
 """
 
-import copy
 import math
 import re
 from contextlib import nullcontext
@@ -66,65 +65,6 @@ def resolution(value, *, crs=None):
     return float(parsed)
 
 
-def context_hooks(stack, post, requested):
-    """Scale a copy of the context resolution ladder; leave final hooks unchanged."""
-    if requested is None:
-        return stack, post
-    fine, final = resolution(requested, crs=stack.crs), resolution(stack.res)
-    ratio = final / fine
-    if (
-        not math.isfinite(ratio)
-        or ratio < 1 - 1e-8
-        or not math.isclose(ratio, round(ratio), rel_tol=1e-8)
-    ):
-        grid_crs = rasterio.crs.CRS.from_user_input(stack.crs)
-        final_label = (
-            f"{final * 3600:.12g}s"
-            if grid_crs.is_geographic
-            else f"{final:.12g} {grid_crs.linear_units}"
-        )
-        raise ValueError(
-            f"qc_res={requested!r} does not nest in the final DEM increment "
-            f"({final_label}): DEM increment / qc_res = {ratio:.12g}. "
-            "Choose qc_res = DEM increment / N, where N is a positive integer "
-            "(1, 2, 3, ...). QC may equal the DEM grid or be finer, never coarser."
-        )
-    factor = round(ratio)
-    fine = final / factor  # Canonical nesting, including decimal serialization noise.
-    if factor == 1:
-        return stack, post
-    native_stack = copy.copy(stack)
-    native_stack.res = fine
-    native_post = copy.deepcopy(post)
-    interpolators = [h for h in native_post if h.name == "ms_binary_cudem"]
-    if len(interpolators) != 1:
-        raise ValueError("qc_res requires one native context interpolator")
-    hook = interpolators[0]
-    if hook.resolutions:
-        if not math.isclose(hook.resolutions[0], final, rel_tol=1e-8):
-            raise ValueError(
-                "The first ms_binary_cudem resolution must match multi_stack.res when using qc_res"
-            )
-        hook.resolutions = [value / factor for value in hook.resolutions]
-        hook.resolutions[0] = fine
-    # Empty resolutions are already inferred by the native owner from its input.
-    return native_stack, native_post
-
-
-def validate_request(requested, region, hooks):
-    """Reject invalid requests before discovery; no sources or caches are touched."""
-    stacks = [h for h in hooks if h.name.replace("-", "_") == "multi_stack"]
-    interpolators = [h for h in hooks if h.name.replace("-", "_") == "ms_binary_cudem"]
-    if len(stacks) != 1 or len(interpolators) != 1:
-        raise ValueError(
-            "Stack QC needs one multi_stack and one ms_binary_cudem in global_hooks"
-        )
-    fine, _ = context_hooks(stacks[0], interpolators, requested)
-    target = output_grid(stacks[0], region)
-    if fine is not stacks[0]:
-        nested_region(region, fine, target)
-
-
 def output_grid(stack, region):
     if not region.srs or not CRS.from_user_input(region.srs).to_2d().equals(
         CRS.from_user_input(stack.crs).to_2d(), ignore_axis_order=True
@@ -178,10 +118,23 @@ def nested_increment(res, qc_res, *, crs=None):
     final = resolution(res, crs=crs)
     fine = resolution(qc_res, crs=crs)
     ratio = final / fine
-    if ratio < 1 - 1e-8 or not math.isclose(ratio, round(ratio), rel_tol=1e-8):
+    if (
+        not math.isfinite(ratio)
+        or ratio < 1 - 1e-8
+        or not math.isclose(ratio, round(ratio), rel_tol=1e-8)
+    ):
+        grid_crs = rasterio.crs.CRS.from_user_input(crs) if crs else None
+        if grid_crs is None:
+            final_label = f"{res}"
+        elif grid_crs.is_geographic:
+            final_label = f"{final * 3600:.12g}s"
+        else:
+            final_label = f"{final:.12g} {grid_crs.linear_units}"
         raise ValueError(
-            f"stack_qc: qc_res={qc_res!r} does not nest in res={res!r}; "
-            "use res / N for a whole number N"
+            f"qc_res={qc_res!r} does not nest in the final DEM increment "
+            f"({final_label}): DEM increment / qc_res = {ratio:.12g}. "
+            "Choose qc_res = DEM increment / N, where N is a positive integer "
+            "(1, 2, 3, ...). QC may equal the DEM grid or be finer, never coarser."
         )
     factor = round(ratio)
     return None if factor == 1 else final / factor
