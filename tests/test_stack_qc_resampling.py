@@ -131,7 +131,7 @@ def test_working_ladder_scales_proportionally_to_the_qc_grid():
         res="1s", crs="EPSG:4269", qc_res=".111111111111s", interpolation=interpolation
     )
     assert qc.qc_increment == pytest.approx(1 / 32400)
-    ladder = qc.interpolation_args()["resolutions"]
+    ladder = qc.working_hooks()[0]["args"]["resolutions"]
     assert ladder[0] == qc.qc_increment
     np.testing.assert_allclose(
         ladder,
@@ -144,7 +144,7 @@ def test_working_ladder_scales_proportionally_to_the_qc_grid():
             res="1s", crs="EPSG:4269", qc_res=same, interpolation=interpolation
         )
         assert qc.qc_increment is None
-        assert qc.interpolation_args()["resolutions"] == "1s/3s/9s/15s"
+        assert qc.working_hooks()[0]["args"]["resolutions"] == "1s/3s/9s/15s"
     for invalid in ("2s", ".4s"):
         with pytest.raises(ValueError, match="integer"):
             StackQC(res="1s", crs="EPSG:4269", qc_res=invalid)
@@ -275,7 +275,7 @@ def test_arcseconds_are_rejected_for_projected_grids():
         StackQC(res=3, crs="EPSG:32611", qc_res="1/9s", interpolation=interpolation)
     qc = StackQC(res=3, crs="EPSG:32611", qc_res=1, interpolation=interpolation)
     assert qc.qc_increment == 1
-    assert qc.interpolation_args()["resolutions"] == [1, 3]
+    assert qc.working_hooks()[0]["args"]["resolutions"] == [1, 3]
 
 
 @pytest.mark.parametrize("crs", ["EPSG:4269", "EPSG:32611"])
@@ -383,7 +383,7 @@ def test_accepted_decimal_spelling_uses_exact_final_grid_subdivision():
         qc_res=".111111111111s",
         interpolation=dict(resolutions="1s/3s/9s"),
     )
-    assert qc.interpolation_args()["resolutions"][0] == decimal
+    assert qc.working_hooks()[0]["args"]["resolutions"][0] == decimal
 
 
 @pytest.mark.parametrize("requested", ["1s", "1/9s"])

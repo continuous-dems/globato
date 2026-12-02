@@ -108,7 +108,8 @@ Grid and working DEM:
 | `qc_res` | none | Optional finer QC grid, `res / N` (e.g. `1/9s` for a 1s DEM) |
 | `stack_strategy` | `mixed` | Working-DEM MultiStack strategy |
 | `stack_weight_threshold` | `3/2/1/.75/.5/.4/.3/.2/.1` | Working-DEM MultiStack weight tiers |
-| `interpolation` | CRM 1" ladder | `ms_binary_cudem` arguments for the working DEMs |
+| `interpolation` | CRM 1" ladder | `ms_binary_cudem` arguments for the working DEMs (short for one `ms_binary_cudem` in `working_hooks`) |
+| `working_hooks` | `ms_binary_cudem` with `interpolation` | Hooks that build each working DEM, as `global_hooks` entries (`name`, `args`) |
 | `source_artifact` | `side-stack` | Each entry's DEM-grid side-stack (filtered without `qc_res`; passed through for other modules) |
 | `grid_artifact` | `stack-qc-grid` | With `qc_res`: each entry's QC-grid FusionState from `stack_qc_grid` |
 | `output_artifact` | `qc-side-stack` | Where the accepted DEM-grid side-stacks are recorded |
@@ -117,11 +118,27 @@ Grid and working DEM:
 plus `artifact` (default `stack-qc-grid`) and `cache_dir`.
 
 The working DEMs are the surfaces each pass compares source cells with. They
-are built from all selected targets and fixed references, in process, with
-an ordinary MultiStack and `ms_binary_cudem`. Write `interpolation` as you
-would for the final DEM grid; with `qc_res`, its resolution ladder is scaled
-down so the first tier is the QC grid. Keep it in step with the final
-`ms_binary_cudem` if the filter should see the same surface.
+are built from all selected targets and fixed references, in process: an
+ordinary MultiStack, then the `working_hooks`, run as a fetchez child pipeline
+of the build (by default one `ms_binary_cudem` with the `interpolation`
+arguments). Write the hooks as you would for the final DEM grid; with
+`qc_res`, every `resolutions` ladder is scaled down so its first tier is the
+QC grid. The last hook's output is the working DEM, and hooks run in fetchez
+stage order. Keep them in step with the final DEM's hooks if the filter should
+see the same surface. Give `working_hooks` or `interpolation`, not both:
+
+```yaml
+- name: stack_qc
+  args:
+    modules: mbdb
+    res: 1s
+    qc_res: 1/9s
+    working_hooks:
+      - name: ms_binary_cudem
+        args: {steps: 3, resolutions: 1s/3s/9s/15s, weights: [0.6, 0.4, 0.2]}
+      - name: raster_fill
+        args: {max_dist: 30}
+```
 
 Filtering:
 

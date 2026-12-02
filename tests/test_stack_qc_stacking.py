@@ -224,6 +224,36 @@ def test_working_dem_runs_as_child_pipeline_with_shared_cache(tmp_path, monkeypa
     assert context.parent is parent
 
 
+def test_working_hooks_run_in_order_and_the_last_one_is_the_working_dem(
+    tmp_path, monkeypatch
+):
+    from globato.hooks.rasters.binary_cudem import BinaryCudemStepDown
+    from globato.hooks.rasters.fill import RasterFill
+
+    calls = []
+    for cls in (BinaryCudemStepDown, RasterFill):
+        original = cls.process_raster
+
+        def record(self, src, dst, entry, _original=original):
+            calls.append((self.name, Path(src).name, Path(dst).name))
+            return _original(self, src, dst, entry)
+
+        monkeypatch.setattr(cls, "process_raster", record)
+    stack, region, records = fixture(tmp_path, "mean")
+    hooks = [*HOOKS, dict(name="raster_fill", args=dict(max_dist=30))]
+    builder = WorkingSurface(stack, hooks, records, region, tmp_path / "cache")
+    with rasterio.open(builder(None, tmp_path / "baseline")) as ds:
+        assert ds.count == 1
+    # ms_binary_cudem runs first (it also uses raster_fill for its own tiers),
+    # then the listed raster_fill reads its output.
+    assert calls[0] == ("ms_binary_cudem", "stack.tif", "00_ms_binary_cudem.tif")
+    assert calls[-1] == (
+        "raster_fill",
+        "00_ms_binary_cudem.tif",
+        "01_raster_fill.tif",
+    )
+
+
 def test_changed_fusion_state_invalidates_cached_context(tmp_path):
     stack, region, records = fixture(tmp_path, "mean")
     builder = WorkingSurface(stack, HOOKS, records, region, tmp_path)

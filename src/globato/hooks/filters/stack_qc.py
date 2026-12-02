@@ -59,6 +59,30 @@ def _cells(value, name):
         raise ValueError(f"stack_qc {name}: expected cell counts like 3/9/25") from exc
 
 
+def _hook_entries(value):
+    """Recipe-style hook entries ({name, args}) from a list, one entry or a name."""
+    if isinstance(value, (str, dict)):
+        value = [value]
+    entries = []
+    for hook in value:
+        if isinstance(hook, str):
+            hook = dict(name=hook)
+        if not isinstance(hook, dict) or not hook.get("name"):
+            raise ValueError("stack_qc working_hooks: each entry needs a name")
+        if set(hook) - {"name", "args"}:
+            raise ValueError(
+                f"stack_qc working_hooks: unexpected keys in {hook['name']!r}: "
+                f"{sorted(set(hook) - {'name', 'args'})}"
+            )
+        args = hook.get("args") or {}
+        if not isinstance(args, dict):
+            raise ValueError("stack_qc working_hooks: args must be a mapping")
+        entries.append(dict(name=str(hook["name"]), args=dict(args)))
+    if not entries:
+        raise ValueError("stack_qc working_hooks: at least one hook is needed")
+    return entries
+
+
 def _names(value):
     if value is None:
         return None
@@ -174,7 +198,8 @@ class StackQC(FetchHook):
         "restoration_fit_scale": "Multiply the restoration fit tolerance.",
         "stack_strategy": "Working-DEM MultiStack strategy.",
         "stack_weight_threshold": "Working-DEM MultiStack weight tiers.",
-        "interpolation": "ms_binary_cudem arguments for the working DEMs, written for the DEM grid (scaled to qc_res).",
+        "interpolation": "ms_binary_cudem arguments for the working DEMs, written for the DEM grid (scaled to qc_res). Short for working_hooks: [{name: ms_binary_cudem, args: ...}].",
+        "working_hooks": "Hooks that build each working DEM from the working stack, as recipe global_hooks entries ({name, args}). A 'resolutions' argument is written for the DEM grid and scaled to qc_res. Default: ms_binary_cudem with 'interpolation'.",
         "modules": "As a global hook: recipe entry IDs, provider names or module/args selectors; targets also supply QC evidence.",
         "add_ref_modules": "Additional unfiltered modules in the shared QC context; selectors may use recipe-style module/args mappings.",
         "source_artifact": "Artifact holding each entry's DEM-grid side-stack (default side-stack); filtered when there is no qc_res.",
@@ -210,6 +235,7 @@ class StackQC(FetchHook):
         stack_strategy="mixed",
         stack_weight_threshold="3/2/1/.75/.5/.4/.3/.2/.1",
         interpolation=None,
+        working_hooks=None,
         modules=None,
         add_ref_modules=None,
         source_artifact="side-stack",
@@ -250,9 +276,23 @@ class StackQC(FetchHook):
         self.qc_res = qc_res
         self.stack_strategy = str(stack_strategy).lower()
         self.stack_weight_threshold = stack_weight_threshold
-        self.interpolation = dict(
-            DEFAULT_INTERPOLATION if interpolation is None else interpolation
-        )
+        if working_hooks is not None and interpolation is not None:
+            raise ValueError(
+                "stack_qc: give working_hooks or interpolation, not both "
+                "(interpolation is short for one ms_binary_cudem working hook)"
+            )
+        if working_hooks is None:
+            working_hooks = [
+                dict(
+                    name="ms_binary_cudem",
+                    args=dict(
+                        DEFAULT_INTERPOLATION
+                        if interpolation is None
+                        else interpolation
+                    ),
+                )
+            ]
+        self._working_hooks = _hook_entries(working_hooks)
         self.modules = _names(modules)
         self.add_ref_modules = _names(add_ref_modules) or []
         self.source_artifact = str(source_artifact)
@@ -260,7 +300,7 @@ class StackQC(FetchHook):
         self.output_artifact = str(output_artifact)
         self.cache_dir = cache_dir
         self._workers = max(1, int(workers))
-        self._qc_increment, self._ladder = self._resolve_grids()
+        self._qc_increment, self._hooks = self._resolve_grids()
 
     # -- configuration ----------------------------------------------------
 
@@ -278,29 +318,33 @@ class StackQC(FetchHook):
         return self._qc_increment
 
     def _resolve_grids(self):
-        from globato.qc.stack.resampling import nested_increment, resolution
-
-        final = resolution(self.res, crs=self.crs)
-        ladder = self.interpolation.get("resolutions")
-        fine = nested_increment(self.res, self.qc_res, crs=self.crs)
-        if fine is None:
-            return None, ladder
-        factor = round(final / fine)
-        # The working-DEM ladder is written for the DEM grid; scale it down so
-        # its first tier is the QC grid (as the DEM's first tier is the DEM grid).
+        """The QC increment, and the working hooks with their ladders on it."""
         from fetchez.utils import parse_arg_to_list
+        from globato.qc.stack.resampling import nested_increment, resolution
         from globato.utils import parse_increment
 
-        if ladder:
-            values = parse_arg_to_list(ladder, parse_increment)
-            if not math.isclose(values[0], final, rel_tol=1e-8):
-                raise ValueError(
-                    "stack_qc: the first interpolation resolution must equal res"
-                )
-            values = [v / factor for v in values]
-            values[0] = fine
-            ladder = values
-        return fine, ladder
+        final = resolution(self.res, crs=self.crs)
+        fine = nested_increment(self.res, self.qc_res, crs=self.crs)
+        hooks = []
+        for hook in self._working_hooks:
+            args = dict(hook["args"])
+            # Each build writes its own outputs (WorkingSurface._interpolate).
+            args.pop("output", None)
+            ladder = args.get("resolutions")
+            if fine is not None and ladder:
+                # A ladder is written for the DEM grid; scale it down so its
+                # first tier is the QC grid, as the DEM's is the DEM grid.
+                values = parse_arg_to_list(ladder, parse_increment)
+                if not math.isclose(values[0], final, rel_tol=1e-8):
+                    raise ValueError(
+                        f"stack_qc: the first {hook['name']} resolution must equal res"
+                    )
+                factor = round(final / fine)
+                values = [v / factor for v in values]
+                values[0] = fine
+                args["resolutions"] = values
+            hooks.append(dict(name=hook["name"], args=args))
+        return fine, hooks
 
     def stack_hook(self, res):
         from globato.hooks.sinks.multi_stack import MultiStackHook
@@ -314,17 +358,12 @@ class StackQC(FetchHook):
             resume=False,
         )
 
-    def interpolation_args(self):
-        args = dict(self.interpolation)
-        if self._ladder is not None:
-            args["resolutions"] = self._ladder
-        args.pop("output", None)
-        args["keep_steps"] = False
-        return args
-
     def working_hooks(self):
-        """The working-DEM hooks, as recipe ``global_hooks`` entries."""
-        return [dict(name="ms_binary_cudem", args=self.interpolation_args())]
+        """The working-DEM hooks, as recipe ``global_hooks`` entries.
+
+        Ladders are on the QC grid; outputs are set per build.
+        """
+        return [dict(name=h["name"], args=dict(h["args"])) for h in self._hooks]
 
     def working_identity(self, stack):
         return dict(
@@ -334,7 +373,10 @@ class StackQC(FetchHook):
                 strategy=stack.strategy,
                 weight_threshold=str(stack.weight_threshold),
             ),
-            interpolation={k: str(v) for k, v in self.interpolation_args().items()},
+            hooks=[
+                dict(name=h["name"], args={k: str(v) for k, v in h["args"].items()})
+                for h in self._hooks
+            ],
         )
 
     # -- execution --------------------------------------------------------

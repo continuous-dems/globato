@@ -220,8 +220,10 @@ def test_qc_res_scales_the_working_ladder_and_must_nest():
     qc = StackQC(res="1s", qc_res="1/9s")
     fine = 1 / 3600 / 9
     assert qc.qc_increment == pytest.approx(fine)
-    assert qc.interpolation_args()["resolutions"][0] == pytest.approx(fine)
-    assert qc.interpolation_args()["resolutions"][1] == pytest.approx(3 / 3600 / 9)
+    assert qc.working_hooks()[0]["args"]["resolutions"][0] == pytest.approx(fine)
+    assert qc.working_hooks()[0]["args"]["resolutions"][1] == pytest.approx(
+        3 / 3600 / 9
+    )
     with pytest.raises(ValueError, match="nest"):
         StackQC(res="1s", qc_res="0.4s")
     assert StackQC(res="1s").qc_increment is None
@@ -323,7 +325,7 @@ def test_finer_qc_grid_filters_then_delivers_on_the_dem_grid(tmp_path, monkeypat
     monkeypatch.chdir(tmp_path)
     region = Region(350000.0, 350189.0, 3749811.0, 3750000.0, srs="EPSG:32611")
     ladder, qc = _fine_qc(tmp_path)
-    assert qc.interpolation_args()["resolutions"] == [3.0, 9.0]
+    assert qc.working_hooks()[0]["args"]["resolutions"] == [3.0, 9.0]
     mod = FixtureMB(
         str(points(tmp_path)),
         src_region=region,
@@ -462,3 +464,63 @@ def test_stack_qc_grid_refuses_entries_without_points_or_cache(tmp_path):
     grid = StackQCGrid(modules="mbdb", res="9", qc_res="3", crs="EPSG:32611")
     with pytest.raises(ValueError, match="before side_stack"):
         grid.run([(mod, entry)])
+
+
+def test_working_hooks_scale_every_ladder_and_drop_outputs():
+    hooks = [
+        dict(
+            name="ms_binary_cudem",
+            args=dict(resolutions="1s/3s", weights=[0.5], output="x.tif"),
+        ),
+        dict(name="raster_fill", args=dict(max_dist=30)),
+    ]
+    qc = StackQC(res="1s", crs="EPSG:4326+3855", qc_res="1/9s", working_hooks=hooks)
+    first, second = qc.working_hooks()
+    assert first["name"] == "ms_binary_cudem" and "output" not in first["args"]
+    assert first["args"]["resolutions"] == pytest.approx([1 / 32400, 3 / 32400])
+    assert second == dict(name="raster_fill", args=dict(max_dist=30))
+    assert hooks[0]["args"]["output"] == "x.tif"  # the caller's list is unchanged
+
+
+def test_interpolation_is_short_for_one_binary_cudem_working_hook():
+    interpolation = dict(resolutions="3/9", weights=[0.5])
+    short = StackQC(res="3", crs="EPSG:32611", interpolation=interpolation)
+    long = StackQC(
+        res="3",
+        crs="EPSG:32611",
+        working_hooks=[dict(name="ms_binary_cudem", args=interpolation)],
+    )
+    assert short.working_hooks() == long.working_hooks()
+    with pytest.raises(ValueError, match="not both"):
+        StackQC(
+            res="3",
+            crs="EPSG:32611",
+            interpolation=interpolation,
+            working_hooks=long.working_hooks(),
+        )
+
+
+@pytest.mark.parametrize(
+    "hooks, match",
+    [
+        ([], "at least one"),
+        ([dict(args={})], "needs a name"),
+        ([dict(name="raster_fill", extra=1)], "unexpected keys"),
+        ([dict(name="raster_fill", args=[1])], "mapping"),
+    ],
+)
+def test_working_hooks_reject_malformed_entries(hooks, match):
+    with pytest.raises(ValueError, match=match):
+        StackQC(res="3", crs="EPSG:32611", working_hooks=hooks)
+
+
+def test_working_hooks_are_part_of_the_working_identity():
+    stack = MultiStackHook(res="3", crs="EPSG:32611")
+    base = [dict(name="ms_binary_cudem", args=dict(resolutions="3/9", weights=[0.5]))]
+    a = StackQC(res="3", crs="EPSG:32611", working_hooks=base)
+    b = StackQC(
+        res="3",
+        crs="EPSG:32611",
+        working_hooks=[*base, dict(name="raster_fill", args=dict(max_dist=30))],
+    )
+    assert a.working_identity(stack) != b.working_identity(stack)
