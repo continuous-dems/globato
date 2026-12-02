@@ -1,0 +1,11 @@
+name: multi-stack
+description: MultiStack Reader
+stream-type: point-stream
+reader:
+  name: rasterio-point-reader
+  args:
+    band_no: 1
+    w_band: 3
+    u_band: 4
+    x_band: 6
+    y_band: 7
