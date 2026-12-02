@@ -35,10 +35,6 @@ from globato.qc.stack.settings import Settings
 
 logger = logging.getLogger(__name__)
 
-# Result receipts written in this process, for stack_qc_review. focus_sink
-# keeps only one entry's artifacts, so the review cannot rely on them alone.
-RESULTS: list = []
-
 # Working-DEM interpolation used when a recipe gives none: the CRM 1" ladder.
 DEFAULT_INTERPOLATION = dict(
     steps=3,
@@ -249,7 +245,6 @@ class StackQC(FetchHook):
             restoration_fit_scale=float(restoration_fit_scale),
         )
         self.viz = str2bool(viz)
-        self._review_receipts = []
         self.res = res
         self.crs = crs
         self.qc_res = qc_res
@@ -349,7 +344,6 @@ class StackQC(FetchHook):
     def run(self, entries):
         from globato.qc.stack.preparation import prepare
 
-        self._review_receipts.clear()
         plan = getattr(getattr(self, "context", None), "plan", None)
         _validate_recipe_selectors(self.modules, plan)
         _validate_recipe_selectors(self.add_ref_modules, plan)
@@ -424,12 +418,18 @@ class StackQC(FetchHook):
             )
         )
         prepare(self, first, selected, references=references, joint=joint)
-        for _, entry in selected:
-            receipt = (entry.get("artifacts") or {}).get("stack_qc")
-            if receipt and receipt not in self._review_receipts:
-                self._review_receipts.append(receipt)
-            if receipt and receipt not in RESULTS:
-                RESULTS.append(receipt)
+        # Publish each result receipt for stack_qc_review: focus_sink keeps only
+        # one entry's artifacts, so the review can't rely on the entries alone.
+        catalog = getattr(getattr(self, "context", None), "artifacts", None)
+        if catalog is not None:
+            for mod, entry in selected:
+                receipt = (entry.get("artifacts") or {}).get("stack_qc")
+                if receipt:
+                    catalog.publish(
+                        "stack_qc",
+                        receipt,
+                        owner=getattr(mod, "instance_id", None) or mod.name,
+                    )
         return entries
 
 

@@ -25,15 +25,6 @@ from globato.qc.stack import geometry, io
 from globato.qc.stack.settings import Settings
 
 
-@pytest.fixture(autouse=True)
-def fresh_results():
-    from globato.hooks.filters import stack_qc
-
-    stack_qc.RESULTS.clear()
-    yield
-    stack_qc.RESULTS.clear()
-
-
 INTERPOLATION = dict(
     steps=1,
     resolutions="3/9",
@@ -88,8 +79,14 @@ def build(
     weight=1.0,
     final_weights=(0.5,),
     tag="a",
+    review=False,
+    context=None,
 ):
-    """One side_stack -> stack_qc (module hook) -> stack_combine build."""
+    """One side_stack -> stack_qc (module hook) -> stack_combine build.
+
+    With ``review``, ``stack_qc_review`` runs at the finalize stage of the same
+    execution, as ``ensure-hook`` adds it in a recipe.
+    """
     region = Region(350000.0, 350192.0, 3749808.0, 3750000.0, srs="EPSG:32611")
     args = dict(
         res="3",
@@ -130,7 +127,11 @@ def build(
         ),
     ]
     hooks += [FocusSink(target="multi_stack"), final]
-    return run_fetchez([mod], threads=1, global_hooks=hooks, ignore_failures=False)
+    if review:
+        hooks.append(StackQCReview(dem=str(out / "dem.tif")))
+    return run_fetchez(
+        [mod], threads=1, global_hooks=hooks, ignore_failures=False, context=context
+    )
 
 
 def results(tmp_path):
@@ -280,8 +281,7 @@ def test_parallel_geometry_matches_serial(tmp_path):
 def test_review_writes_page_after_final_dem(tmp_path, monkeypatch):
     pytest.importorskip("matplotlib")
     monkeypatch.chdir(tmp_path)
-    out = build(tmp_path)
-    StackQCReview(dem=str(tmp_path / "a" / "dem.tif")).run(out)
+    build(tmp_path, review=True)
     pages = list((tmp_path / "a" / "stack_qc_review").glob("*/review.html"))
     assert len(pages) == 1
     assert not list((tmp_path / "a" / "stack_qc_review").glob("*/review_ERROR.txt"))
@@ -401,19 +401,28 @@ def test_stack_qc_only_runs_at_the_collection_stage():
 
 
 def test_review_finds_results_after_focus_sink_dropped_them(tmp_path, monkeypatch):
-    """focus_sink keeps one entry's artifacts; the review must still find QC results."""
+    """focus_sink keeps one entry's artifacts; the review finds QC results in the
+    execution's artifact catalog, and only in its own execution's."""
     pytest.importorskip("matplotlib")
+    from fetchez.core import FetchContext
+
     monkeypatch.chdir(tmp_path)
-    build(tmp_path)
+    context = FetchContext()
+    build(tmp_path, context=context)
+    assert len(context.artifacts.find("stack_qc")) == 1
     dem = tmp_path / "a" / "dem.tif"
     focused = [(None, dict(dst_fn=str(dem), artifacts={"multi_stack": "x.tif"}))]
-    StackQCReview(dem=str(dem)).run(focused)
-    pages = list((tmp_path / "a" / "stack_qc_review").glob("*/review.html"))
-    assert len(pages) == 1
-    # Each result is reviewed once per process.
-    from globato.hooks.filters import stack_qc
+    pages = tmp_path / "a" / "stack_qc_review"
 
-    assert stack_qc.RESULTS == []
+    other = StackQCReview(dem=str(dem))
+    other.context = FetchContext()
+    other.run(focused)
+    assert not list(pages.glob("*/review.html"))
+
+    review = StackQCReview(dem=str(dem))
+    review.context = context
+    review.run(focused)
+    assert len(list(pages.glob("*/review.html"))) == 1
 
 
 def test_entries_without_contribution_keep_their_historical_dataset_id():
