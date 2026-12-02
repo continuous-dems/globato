@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Added resolution-aware DEM preset configuration utilities for automatically generating interpolation tiers, weights, and related processing settings.
 * Added the `globato-dem` recipe validation schema to verify accumulation stages, interpolation settings, and artifact dependencies before execution.
 * Added stable hook identifiers to the standard MR and MRS DEM presets for more reliable configuration overrides.
+* Added multi_stack.yaml reader profile for reading multi_stack files.
 * Added draft implementation of the new `fusion-provenance` hook for use in the new side-stack workflows.
 * Added `globatize_sources` recipe modifier to set the res and dst_srs for modules in a recipe.
 * Added the `globatize_sources` modifier as a default in `globato build`
