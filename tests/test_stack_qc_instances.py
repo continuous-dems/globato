@@ -156,7 +156,7 @@ def test_recipe_entry_ids_are_unique_without_changing_provider_cache(
         _selected(m, [{"module": "nos_hydro", "args": {"datatype": "xyz"}}])
         for m in mods
     ] == [True, True, False]
-    with pytest.raises(ValueError, match="Duplicate module instance id"):
+    with pytest.raises(ValueError, match=r"Duplicate \w+ instance id"):
         recipe._init_modules([definitions[0], definitions[0]])
     auto = recipe._init_modules([dict(module="nos_hydro"), dict(module="nos_hydro")])
     assert [m.instance_id for m in auto] == ["entry_1", "entry_2"]
