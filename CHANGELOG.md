@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `source_masks`, `provenance` and `stack_provenance` take a `source_artifact` argument. With it they run at the collection stage and read each entry's FusionState side-stack artifact (original or QC-adjusted) instead of its stream, so they work in `side_stack` + `stack_combine` recipes and reflect collection-stage filtering.
 
 ### CHANGED
+* Add hook ids to the injected hooks from the `buffer-and-cut` modifier.
 * Cleanup existing standard recipes and add the new `globato-dem` schema.
 * Use the new Fethcez preset overrides syntax in the mr_globato inherited presets (`mr-globato-crm` and `mr-globato-cudem`)
 * Refactored `globato build` to discover and configure DEM-building methods directly from Fetchez YAML presets instead of dedicated build adapters.
