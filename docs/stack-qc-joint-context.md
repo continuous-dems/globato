@@ -51,8 +51,8 @@ The source stream's existing seven-band weighted FusionState enters MultiStack
 unchanged. Module weights affect the working terrain and native within-survey
 weighted pooling. They do not multiply independent-survey vote counts or alter
 scientific thresholds. A known acquisition group is one survey even if files or
-providers split it; unidentified sources retain the frozen pooled-context
-semantics. Module identity is provenance, not an independent survey vote.
+providers split it; unidentified sources keep the single-module pooled-context
+behavior. Module identity is provenance, not an independent survey vote.
 
 Reference-only means unfiltered and still retained for final assembly. Finer
 reference grids are aggregated by summing the original native statistics, without
@@ -66,8 +66,8 @@ native contribution identity and exact new QC-grid content. A JSON contribution
 manifest records role, module, invocation ID, group, weight, source hash/path,
 accepted output, and target mask. The optional standard `provenance` hook can
 publish pixel-level products. Owners remain original, including in downstream
-collection hooks. Joint final reduction is source-identity ordered; legacy
-single-module final reduction keeps the frozen order.
+collection hooks. Joint final reduction is source-identity ordered; single-module
+final reduction keeps its existing order.
 
 ## Engineering changes and ownership
 

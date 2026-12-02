@@ -38,7 +38,7 @@ def moments(mask, spacing, policy=POLICY):
     x_m *= col_spacing
     y_m *= row_spacing
     weights = np.asarray(mask, dtype="float64")
-    box = lambda a: (  # noqa: E731 -- frozen scientific expression
+    box = lambda a: (  # noqa: E731 -- kept as validated
         ndi.uniform_filter(a, size=(window_rows, window_cols), mode="constant")
         * (window_rows * window_cols)
     )

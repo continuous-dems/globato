@@ -1,7 +1,8 @@
-"""Connectivity first pass: reuse upstream geometry; add original-source gross-error screen.
+"""Connectivity method, first pass: the geometry pass plus a gross-error screen.
 
-This is an opt-in method, NOT used by upstream geometry. Gross rejection
-masks are preserved separately for restoration protection and cleanup.
+Used only with ``method: connectivity``; the geometry method does not run it.
+Gross rejection masks are kept separately for restoration protection and
+cleanup.
 """
 
 from pathlib import Path
@@ -55,7 +56,7 @@ def reject(pool, parent, dem, out, level, consensus, settings, workers):
             gross_candidate_source_cells=added,
         )
     )
-    # Keep the receipt in the manifest, as the v64 connectivity engine requires.
+    # The connectivity cleanup reads the gross-error masks from the manifest.
     data["gross_lock_manifest"] = str(gross_path)
     write(final_path, data)
     return final_path, data

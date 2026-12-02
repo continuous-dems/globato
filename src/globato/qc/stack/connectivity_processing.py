@@ -1,8 +1,8 @@
-"""Experimental connectivity method in the PR #289 global-hook architecture.
+"""Experimental connectivity method (``method: connectivity``).
 
-Reuses upstream source inventory, WorkingSurface callback, geometry second pass,
-restoration and accepted side-stack publishing. Not asserted science-equivalent
-until full MBDB field validation against the frozen v64 masks.
+Uses the same source inventory, working DEMs, geometry second pass,
+restoration and accepted side-stack writing as the geometry method. Not yet
+validated on full multibeam tiles.
 """
 
 from pathlib import Path

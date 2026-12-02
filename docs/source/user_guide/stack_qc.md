@@ -82,7 +82,7 @@ Each pass evaluates every target against the same parent state, then rebuilds
 changed blocks for the next pass. References never receive rejection masks.
 All targets share the invocation's method and pass policy. Geometry5 and
 Connectivity2 detection/restoration rules remain unchanged; adding evidence can
-change their decisions and requires separate validation from the frozen
+change their decisions and needs its own validation, apart from the
 single-module case.
 
 Selectors also accept ordinary recipe-style mappings to distinguish provider

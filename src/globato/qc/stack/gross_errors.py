@@ -36,7 +36,7 @@ def native_pixel_m(inventory):
     a = Affine(*g["affine"])
     crs = CRS.from_string(g["crs"])
     if abs(a.b) > 1e-10 or abs(a.d) > 1e-10:
-        raise ValueError("Rotated native grid not supported by gross-screen experiment")
+        raise ValueError("The gross-error screen does not support rotated grids")
     if crs.is_geographic:
         # Geographic X is the shorter physical dimension at mid latitude.
         lat = a.f + 0.5 * g["shape"][0] * a.e

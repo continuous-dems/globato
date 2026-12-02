@@ -186,10 +186,11 @@ class SourcePool:
         return mean.copy(), valid.copy(), weight.copy(), rejected
 
     def cleanup_source(self, r, s, manifest):
-        """Compatibility with validated v64 connectivity cleanup arithmetic.
+        """A source's values for the connectivity cleanup.
 
-        The float64 division precedes conversion to float32, matching v64;
-        the existing SourcePool.source() remains untouched for geometry.
+        Divides in float64 before converting to float32, the order the
+        connectivity results were validated with; SourcePool.source(), used
+        by the geometry method, is unchanged.
         """
         shape = tuple(axis.stop - axis.start for axis in s)
         mean = np.full(shape, np.nan, "float32")

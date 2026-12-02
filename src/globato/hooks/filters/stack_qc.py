@@ -13,8 +13,8 @@ Use matching selectors, res, qc_res and crs on the two hooks. Joint contexts
 require ``stack_qc_grid`` even when QC and DEM resolutions are equal. Sources
 outside the context retain their normal side-stacks for final assembly.
 
-Legacy explicit single-module recipes retain their v114 input selection and
-reduction order. New joint grids materialize current streams in private paths;
+Single-module recipes keep their input selection and reduction order. Joint
+grids are written from the current streams to private paths;
 QC decisions can be reused by exact grid content, source roles, weights,
 settings, region, working interpolation and QC code. This does not assert a
 universal upstream transform/datum fingerprint or shared immutable grid cache.
@@ -206,7 +206,7 @@ class StackQC(FetchHook):
         "grid_artifact": "With qc_res: artifact holding each entry's QC-grid FusionState from stack_qc_grid (default stack-qc-grid).",
         "output_artifact": "Artifact to record the accepted side-stacks in (default qc-side-stack); other modules' entries get their source_artifact here.",
         "workers": "Processes for the geometry step (results do not depend on it).",
-        "method": "geometry (upstream) or connectivity (experimental two-pass port).",
+        "method": "geometry (default) or connectivity (experimental, two passes).",
         "viz": "Automatically publish review products and a Raster Viz catalog after the final DEM.",
     }
 

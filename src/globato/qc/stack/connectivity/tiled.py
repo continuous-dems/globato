@@ -1,7 +1,7 @@
 """Bounded working graph; reuse each tile's path masses for every profile.
 
-The experiment harness supplies H11891 arrays. Production callers can use
-window_selections directly with raster-window reads and stream core results.
+Callers can use window_selections with raster-window reads and stream the
+core results.
 """
 
 import time
