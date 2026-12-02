@@ -3,46 +3,37 @@ description: "The standard CRM step-down, trim, and visualize pipeline."
 tags:
   - globato-dem
   - dem
+
 hooks:
   - preset: mr-globato
-    args:
-      - name: ms_binary_cudem
-        args:
-          steps: 3
-          resolutions: 1s/3s/9s/15s
-          weights:
-            - 1
-            - 0.5
-            - 0.25
-          # algos: raster_fill
-          algos: raster_fill/raster_fill/raster_fill/interp_gmt:tension=1,verbose=True
-          blend_dists: 32/16/8/4
-      - name: side_stack_check
-        args:
-          res: 1s
-          crs: "EPSG:4326+3855"
-      - name: side_stack
-        args:
-          res: 1s
-          crs: "EPSG:4326+3855"
-      - name: multi_stack
-        args:
-          res: 1s
-          crs: "EPSG:4326+3855"
-      - name: stack_combine
-        args:
-          res: 1s
-          crs: "EPSG:4326+3855"
-      - name: source_masks
-        args:
-          res: 1s
-      - name: provenance
-        args:
-          res: 1s
-      - name: raster_metadata
-        args:
-          tags: "Project=Coastal Relief Model,Version=6,Author=NCEI"
-      - name: viz_geoshade
-        args:
-          z_min: -3000
-          z_max: 1000
+    overrides:
+      hooks:
+        - id: multi-stack-binary-cudem
+          args:
+            steps: 3
+            resolutions: 1s/3s/9s/15s
+            weights: [1.0, 0.5, 0.25]
+            blend_dists: 32/16/8/4
+            algos: raster_fill/raster_fill/raster_fill/interp_gmt:tension=1,verbose=True
+
+        - id: multi-stack-accumulator
+          args:
+            res: 1s
+            crs: "EPSG:4326+3855"
+
+        - id: source-module-masks
+          args:
+            res: 1s
+
+        - id: source-module-provenance
+          args:
+            res: 1s
+
+        - id: cudem-metadata
+          args:
+            tags: "Project=Coastal Relief Model,Version=6,Author=NCEI"
+
+        - id: cudem-hillshade
+          args:
+            z_min: -3000
+            z_max: 1000
