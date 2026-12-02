@@ -1,103 +1,33 @@
 name: mr-globato-crm
-description: "The standard CRM side-stack, Stack QC, step-down, trim, and visualize pipeline."
+description: "The standard CRM step-down, trim, and visualize pipeline."
 tags:
   - globato-dem
   - dem
 
-# mrs-globato (side_stack + stack_combine) with Stack QC filtering the
-# multibeam (mbdb) side-stacks in place of fusion_consistency. mrs-globato is
-# taken in three parts so the Stack QC hooks can go between its hooks;
-# overrides set the CRM grid (1") and tiers.
 hooks:
-  - preset: mrs-globato
-    select:
-      name: [spatial-crop, audit, enrich, transfer_log, drop_class]
-
-  # Side-stacks on the 1" grid. Multibeam is gridded on Stack QC's 1/9" grid
-  # instead (stack_qc_grid, listed before side_stack, which then leaves the
-  # multibeam entries alone).
-  - name: side_stack_check
-    id: side-stack-check
-    args:
-      res: 1s
-      crs: "EPSG:4326+3855"
-  - name: stack_qc_grid
-    id: stack-qc-grid
-    args:
-      modules: mbdb
-      res: 1s
-      qc_res: 1/9s
-      crs: "EPSG:4326+3855"
-
-  - preset: mrs-globato
-    select:
-      name: [side_stack]
+  - preset: mr-globato
     overrides:
       hooks:
-        - id: side-stack
-          args:
-            res: 1s
-            crs: "EPSG:4326+3855"
-
-  # Multibeam filtering, in place of rq (see crm-bathy-topo). It filters on the
-  # 1/9" grids from stack_qc_grid (same modules, res, qc_res and crs) and writes
-  # the accepted measurements on the 1" grid as qc-side-stack; other modules'
-  # side-stacks pass through. The interpolation block is its working-DEM ladder,
-  # written for the 1" grid like multi-stack-binary-cudem below; keep the two in
-  # step.
-  - name: stack_qc
-    id: stack-qc
-    args:
-      modules: mbdb
-      res: 1s
-      crs: "EPSG:4326+3855"
-      qc_res: 1/9s
-      aggressiveness: 2
-      terrain_restoration: 2
-      max_passes: 5
-      stop_when_stable: false
-      interpolation:
-        steps: 3
-        resolutions: 1s/3s/9s/15s
-        weights: [0.6, 0.4, 0.2]
-        algos: raster_fill/raster_fill/raster_fill/interp_gmt:tension=1
-        blend_dists: 32/16/8/4
-        barrier: osm
-        previous_tier_resampling: cubic_spline
-        bathy_max_z: "ocean:-0.01,river:0,lake:None,wetland:None,estuary:0"
-
-  - preset: mrs-globato
-    select:
-      name:
-        - stack_combine
-        - fusion_provenance
-        - focus_sink
-        - raster_stream
-        - ms_binary_cudem
-        - raster_metadata
-        - format_cog
-        - viz_geoshade
-        - cleanup_tmp
-        - copy_artifact
-    overrides:
-      hooks:
-        - id: side-stack-combine
-          args:
-            res: 1s
-            crs: "EPSG:4326+3855"
-            weight_threshold: 3/2/1/.75/.5/.4/.3/.2/.1
-
-        # Multibeam stack weights are ~0.8-0.95, so a top tier of 0.6 grids it
-        # at 1" (with 1/0.5/0.25 it was gridded at 3"). Other datasets keep
-        # their tiers (module weights are >= 1 or <= 0.5; checked on the 330
-        # Southern California CRM tiles).
         - id: multi-stack-binary-cudem
           args:
             steps: 3
             resolutions: 1s/3s/9s/15s
-            weights: [0.6, 0.4, 0.2]
+            weights: [1.0, 0.5, 0.25]
             blend_dists: 32/16/8/4
             algos: raster_fill/raster_fill/raster_fill/interp_gmt:tension=1,verbose=True
+
+        - id: multi-stack-accumulator
+          args:
+            res: 1s
+            crs: "EPSG:4326+3855"
+
+        - id: source-module-masks
+          args:
+            res: 1s
+
+        - id: source-module-provenance
+          args:
+            res: 1s
 
         - id: cudem-metadata
           args:

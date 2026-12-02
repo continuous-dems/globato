@@ -18,7 +18,8 @@ the same `modules`, `res`, `qc_res` and `crs`, before `side_stack`. During the
 stream stage it grids those modules' points on the QC grid and caches that
 like a side-stack. The entries then carry the QC-grid FusionState instead of
 points, so `side_stack` (which only side-stacks point streams) leaves them
-alone. This is the CRM layout (`mr-globato-crm`):
+alone. This is the CRM layout (the `mrs-globato-stack-qc-crm` build preset, used with
+the `crm-bathy-topo-stack-qc` bundle, whose multibeam has no `rq`):
 
 ```yaml
 global_hooks:
@@ -48,7 +49,7 @@ global_hooks:
 ```
 
 For an explicit single-module recipe without `qc_res`, `stack_qc` can filter
-DEM-grid side-stacks directly without `stack_qc_grid` (`mr-globato-cudem`).
+DEM-grid side-stacks directly without `stack_qc_grid` (`mrs-globato-stack-qc-cudem`).
 Joint contexts require `stack_qc_grid` even when the two resolutions are equal. `stack_qc`
 refuses a recipe that stacked with `multi_stack`.
 
