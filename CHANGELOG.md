@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### ADDED
+* Added support for Fetchez's `--set` and `--select` options in `globato build`, allowing individual DEM preset hooks to be customized directly from the CLI.
+* Added resolution-aware DEM preset configuration utilities for automatically generating interpolation tiers, weights, and related processing settings.
+* Added the `globato-dem` recipe validation schema to verify accumulation stages, interpolation settings, and artifact dependencies before execution.
+* Added stable hook identifiers to the standard MR and MRS DEM presets for more reliable configuration overrides.
+* Added multi_stack.yaml reader profile for reading multi_stack files.
 * Added draft implementation of the new `fusion-provenance` hook for use in the new side-stack workflows.
 * Added `globatize_sources` recipe modifier to set the res and dst_srs for modules in a recipe.
 * Added the `globatize_sources` modifier as a default in `globato build`
@@ -19,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### CHANGED
 * Add hook ids to the injected hooks from the `buffer-and-cut` modifier.
+* Cleanup existing standard recipes and add the new `globato-dem` schema.
+* Use the new Fethcez preset overrides syntax in the mr_globato inherited presets (`mr-globato-crm` and `mr-globato-cudem`)
+* Refactored `globato build` to discover and configure DEM-building methods directly from Fetchez YAML presets instead of dedicated build adapters.
+* Simplified DEM workflow configuration using Fetchez's standard YAML override and recipe expansion functionality.
+* Updated `mr-globato` and `mrs-globato` to support consistent preset-driven configuration while retaining their respective MultiStack and SideStack workflows.
+* Automatically include DEM workflow validation in recipes generated or exported by `globato build`.
+* Retained `mr-globato` as the default DEM build method.
 * Simplify cache identities using Fetchez's `dataset_id()` and contribution metadata instead of a separate Globato identity implementation. Retain grid, CRS, FusionState schema, and cache hash validation.
 * Updated globato build overrides to propagate resolution, CRS, and stacking configuration to `stack_combine`.
 * Updated `globato build` to use `ignore-failures` instead of `fail-fast`
@@ -29,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `Point2PixelStream`'s "Pixelated" log line had three placeholders and two arguments, so every point stream logged a `--- Logging error ---` traceback in place of its point count, and tests that capture INFO logs failed with `not enough arguments for format string`.
 * The `glob_sdb` module failed with `ModuleNotFoundError: No module named 'globato.cli.recipe'` as soon as it started building its training DEM (#284). It now uses `fetchez.recipe.Recipe`.
 * `GDALReader.get_read_window()` failed with `ModuleNotFoundError: No module named 'globato.streams.spatial'` whenever a region was set (#284). It now uses `fetchez.spatial.Region`, and takes the region as a `Region` or as `[w, e, s, n]` in lon/lat.
+
+### Removed
+* Removed the redundant DEM build adapter abstraction and associated CLI configuration logic in favor of standard Fetchez presets and overrides.
 
 ## [0.5.0 - 10-07-2026]
 

@@ -1,5 +1,5 @@
-name: mr-globato-test
-description: "The standard Multi-Resolution Global Bathymetry and Topography pipeline."
+name: mrs-globato
+description: "The standard Multi-Resolution Global Bathymetry and Topography pipeline using SideStacks."
 tags:
   - globato-dem
   - dem
@@ -11,11 +11,13 @@ hooks:
   - name: drop_class
 
   - name: side_stack
+    id: side-stack
     args:
       res: 3s
       crs: epsg:4326+3855
 
   - name: fusion_consistency
+    id: side-stack-consistency
     args:
       group_by: survey_id
       hard: true
@@ -26,6 +28,7 @@ hooks:
       output_artifact: qc-side-stack
 
   - name: stack_combine
+    id: side-stack-combine
     args:
       res: 3s
       strategy: mixed
@@ -38,6 +41,7 @@ hooks:
       #output: "%name%_%batch_name%_stack.tif"
 
   - name: fusion_provenance
+    id: side-stack-provenance
     args:
       stage: stack
       source_artifact: qc-side-stack
@@ -45,18 +49,14 @@ hooks:
       output: stack_sources.vrt
       vector_output: stack_sources.gpkg
       group_by: MODULE/WEIGHT
-  # - name: stack_provenance
-  #   args:
-  #     storage: disk
-  #     output: "%name%_%batch_name%_stack_sources.vrt"
-  #     vector_output: "%name%_%batch_name%_sm.gpkg"
-  #     group_by: MODULE/WEIGHT
 
   - name: focus_sink
+    id: focus-on-combined-multi-stack
     args:
       target: multi_stack
 
   - name: raster_stream
+    id: stream-multi-stack
     args:
       stream_type: raster
       chunk_size: 2048
@@ -82,6 +82,7 @@ hooks:
   #     min_neighbors: 8
 
   - name: ms_binary_cudem
+    id: multi-stack-binary-cudem
     args:
       resolutions: 3s/9s/15s
       weights:
@@ -100,34 +101,41 @@ hooks:
       output: "%name%_%batch_name%.tif"
 
   - name: focus_sink
+    id: focus-on-cudem
     args: {target: "ms_binary_cudem"}
 
   - name: raster_metadata
+    id: cudem-metadata
     args:
       tags: "Project=Coastal Relief Model,Version=6,Author=NCEI"
       bands: "Elevation (meters)"
 
   - name: format_cog
+    id: cudem-to-cog
     args:
       overviews: 2/4/8/16/32
       resampling: average
 
   - name: viz_geoshade
+    id: cudem-hillshade
     args:
       output: "%name%_%batch_name%_hs.tif"
       cmap: coastal_relief
       cog: true
 
   - name: cleanup_tmp
+    id: cleanup-tmp-files
     args: {"target_dir": "tmp"}
 
   - name: copy_artifact
+    id: copy-cudem-to-delivery
     args:
       target_dir: "%outdir%/delivery"
       match:
         - "%name%_%batch_name%.tif"
 
   - name: copy_artifact
+    id: copy-hillshade-to-delivery
     args:
       target_dir: "%outdir%/delivery/hs"
       match:
