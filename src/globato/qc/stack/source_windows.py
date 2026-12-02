@@ -119,7 +119,7 @@ def source_protection(
         protected[rows, cols] = keep[index]
         clear_outlier[rows, cols] = (categories == 3) & ~keep[index]
     if (candidates & active).any():
-        plane, _ = terrain_protection.plane_protection(
+        plane = terrain_protection.plane_protection(
             z,
             active,
             candidates,
