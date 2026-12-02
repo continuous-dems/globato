@@ -26,6 +26,7 @@ class GlobatoDEMSchema(BaseSchema):
 
     name = "globato-dem"
     meta_desc = "Validate Globato DEM accumulation and interpolation pipelines."
+    default_strict = True
 
     def run(self, config):
         errors: list[str] = []
