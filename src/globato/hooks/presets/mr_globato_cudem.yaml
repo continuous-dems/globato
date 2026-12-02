@@ -16,7 +16,7 @@ hooks:
             blend_dists: 64/32/16/8/4/2
             algos: raster_fill/raster_fill/raster_fill/raster_fill/raster_fill/interp_gmt:tension=.95
 
-        - id: multi-stak-accumulator
+        - id: multi-stack-accumulator
           args:
             res: .1111111s
             crs: "EPSG:4269+5703"
