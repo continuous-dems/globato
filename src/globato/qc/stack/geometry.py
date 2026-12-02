@@ -56,10 +56,41 @@ def halo(windows=DEFAULT_WINDOWS, flanks=DEFAULT_FLANKS):
     return max(large // 2, mid // 2, max(flanks) + small // 2)
 
 
+def _median_at(filled, size, rows, cols, chunk=4096):
+    """``ndi.median_filter(filled, size, mode="nearest")`` at the given cells only.
+
+    For an odd ``size`` the window holds an odd number of values, so the median
+    is the middle value itself: the same float32 that the full filter gives.
+    """
+    half = size // 2
+    padded = np.pad(filled, half, mode="edge")
+    patches = np.lib.stride_tricks.sliding_window_view(padded, (size, size))
+    middle = size * size // 2
+    out = np.empty(rows.size, dtype=filled.dtype)
+    for i in range(0, rows.size, chunk):
+        window = patches[rows[i : i + chunk], cols[i : i + chunk]].reshape(
+            -1, size * size
+        )
+        out[i : i + chunk] = np.partition(window, middle, axis=1)[:, middle]
+    return out
+
+
 def evidence(
     z, valid=None, levels=None, windows=DEFAULT_WINDOWS, flanks=DEFAULT_FLANKS
 ):
-    """Window sizes are in grid cells; thresholds in ``levels`` are metres."""
+    """Removal-candidate masks per level.
+
+    Window sizes are in grid cells; thresholds in ``levels`` are metres. A cell
+    is flagged at a level when it departs from both the ``mid`` (9x9) and the
+    ``large`` (25x25) median (local), or when at least two flank pairs agree it
+    sits off their line and it departs from the large median by 3/4 of the
+    local threshold (line).
+
+    The large median is the expensive part, so it is taken only at cells that
+    pass the other test at the loosest level given (both rules need one), which
+    is usually a few percent of the block. The masks are the same as with the
+    full filter.
+    """
     levels = LEVELS if levels is None else levels
     small, mid, large = windows
     z = np.asarray(z, dtype="float32")
@@ -80,8 +111,7 @@ def evidence(
         filled = z
     m3 = ndi.median_filter(filled, size=small, mode="nearest")
     m9 = ndi.median_filter(filled, size=mid, mode="nearest")
-    m25 = ndi.median_filter(filled, size=large, mode="nearest")
-    residual = filled - m25
+    local9 = np.abs(filled - m9)
     coherent_hits = {i: np.zeros(z.shape, dtype="uint8") for i in levels}
     for dr, dc in ((0, 1), (1, 0), (1, 1), (1, -1)):
         for distance in flanks:
@@ -94,20 +124,29 @@ def evidence(
                     flank_agreement <= t["flank_similarity"]
                 )
                 coherent_hits[level] += hit.astype("uint8")
+    # A level's local/line rule can only hold where these pre-tests pass at
+    # that level, and each level passes only where some level does.
+    pretest = {
+        level: (local9 >= t["local9"]) | (coherent_hits[level] >= 2)
+        for level, t in levels.items()
+    }
+    candidates = np.zeros(z.shape, dtype=bool)
+    for level in levels:
+        candidates |= pretest[level]
+    candidates &= valid
+    rows, cols = np.nonzero(candidates)
+    residual = np.abs(filled[rows, cols] - _median_at(filled, large, rows, cols))
     masks = {}
     for level, t in levels.items():
-        local = (np.abs(filled - m9) >= t["local9"]) & (
-            np.abs(residual) >= t["local25"]
+        local = (local9[rows, cols] >= t["local9"]) & (residual >= t["local25"])
+        line = (coherent_hits[level][rows, cols] >= 2) & (
+            residual >= t["local25"] * 0.75
         )
-        line = (coherent_hits[level] >= 2) & (np.abs(residual) >= t["local25"] * 0.75)
-        mask = (local | line) & valid
+        mask = np.zeros(z.shape, dtype=bool)
+        mask[rows, cols] = local | line
         masks[level] = mask
     if not all(
         np.all(masks[a] <= masks[b]) for a, b in zip(sorted(masks), sorted(masks)[1:])
     ):
         raise RuntimeError("Aggressiveness masks must be nested")
-    return dict(
-        masks=masks,
-        reference=m25.astype("float32"),
-        residual=residual.astype("float32"),
-    )
+    return dict(masks=masks)
