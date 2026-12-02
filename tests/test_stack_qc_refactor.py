@@ -1,6 +1,8 @@
 """Fixed-input source-mask regression against the released v15.0.1 rules.
 
-Expected signatures were generated with the frozen release before refactoring.
+Expected masks were generated with the frozen release before refactoring. The
+signatures were regenerated when the mask hash changed to skip empty blocks; the
+mask files and counts were checked to be unchanged.
 The fixture crosses the 256-row processing boundary and includes overlapping
 files, unknown identities, unique coverage, ridges/valleys and competing groups.
 """

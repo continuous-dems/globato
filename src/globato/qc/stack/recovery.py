@@ -189,9 +189,6 @@ def restore(
         for number, ((core, _, _), decisions) in enumerate(zip(blocks, results), 1):
             for source, per_level in zip(pool.records, decisions):
                 if per_level is None:
-                    zero = np.zeros(tuple(i.stop - i.start for i in core), bool)
-                    for writer in writers.values():
-                        writer.put(source, core, zero)
                     continue
                 for level, writer in writers.items():
                     final, previous, restored = per_level[level]

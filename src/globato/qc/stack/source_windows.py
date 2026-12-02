@@ -234,9 +234,6 @@ def reject(pool, parent, dem, out, level, consensus=False, settings=None, worker
         for n, ((s, _, _), decisions) in enumerate(zip(blocks, results), 1):
             for r, item in zip(pool.records, decisions):
                 if item is None:
-                    # Masks must still hash every cell in every source,
-                    # including empty ones.
-                    m.put(r, s, np.zeros(tuple(i.stop - i.start for i in s), bool))
                     continue
                 final, prior, observed, rejected = item
                 m.put(r, s, final, previous=prior)

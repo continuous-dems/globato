@@ -10,7 +10,7 @@ import hashlib
 import numpy as np
 import rasterio
 from rasterio.windows import Window
-from .io import write, sha, digest, windows
+from .io import write, sha, digest
 
 
 class SourcePool:
@@ -313,19 +313,26 @@ class MaskWriter:
                         mask_semantics="0=retain;1=zero all seven original bands",
                         source_id=sid,
                     )
-            self.hashes[sid] = hashlib.sha256()
+            self.hashes[sid] = []
             self.counts[sid] = 0
             self.new[sid] = 0
 
     def put(self, r, s, mask, previous=None):
-        sid = r["source_id"]
-        self.hashes[sid].update(np.packbits(mask).tobytes())
-        self.counts[sid] += int(mask.sum())
-        self.new[sid] += (
-            int((mask & ~previous).sum()) if previous is not None else int(mask.sum())
-        )
+        """Record one block (``s``, a core window) of a source's mask.
+
+        Blocks with no set cells need no call: an empty block adds nothing to
+        the counts, the hash or the (sparse) mask file.
+        """
         if not mask.any():
             return
+        sid = r["source_id"]
+        count = int(np.count_nonzero(mask))
+        key = (s[0].start, s[0].stop, s[1].start, s[1].stop)
+        self.hashes[sid].append((key, np.packbits(mask).tobytes()))
+        self.counts[sid] += count
+        self.new[sid] += (
+            int(np.count_nonzero(mask & ~previous)) if previous is not None else count
+        )
         dy, dx = r["offset"]
         h, w = r["grid"]["shape"]
         y0 = max(s[0].start, dy)
@@ -349,6 +356,14 @@ class MaskWriter:
             window=Window(x0 - dx, y0 - dy, x1 - x0, y1 - y0),
         )
 
+    def _bits_sha256(self, sid):
+        """Hash of the set cells, independent of the order blocks were put."""
+        h = hashlib.sha256()
+        for key, bits in sorted(self.hashes[sid]):
+            h.update(np.asarray(key, np.int64).tobytes())
+            h.update(bits)
+        return h.hexdigest()
+
     def finish(self, extra=None):
         for ds in self.open.values():
             ds.close()
@@ -361,7 +376,7 @@ class MaskWriter:
                 mask_sha256=sha(self.paths[sid]),
                 source_path=r["path"],
                 source_sha256=r["source_sha256"],
-                mask_bits_sha256=self.hashes[sid].hexdigest(),
+                mask_bits_sha256=self._bits_sha256(sid),
                 cumulative_rejected_cells=self.counts[sid],
                 newly_rejected_cells=self.new[sid],
             )
@@ -384,9 +399,4 @@ class MaskWriter:
 
 
 def zero(pool, out):
-    m = MaskWriter(out, pool)
-    for s, _, _ in windows(pool.shape):
-        z = np.zeros(tuple(i.stop - i.start for i in s), bool)
-        for r in pool.records:
-            m.put(r, s, z)
-    return m.finish()
+    return MaskWriter(out, pool).finish()
