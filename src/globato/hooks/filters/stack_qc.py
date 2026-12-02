@@ -322,11 +322,9 @@ class StackQC(FetchHook):
         args["keep_steps"] = False
         return args
 
-    def interpolator_hooks(self):
-        """Fresh working-DEM interpolators for one build."""
-        from globato.hooks.rasters.binary_cudem import BinaryCudemStepDown
-
-        return [BinaryCudemStepDown(**self.interpolation_args())]
+    def working_hooks(self):
+        """The working-DEM hooks, as recipe ``global_hooks`` entries."""
+        return [dict(name="ms_binary_cudem", args=self.interpolation_args())]
 
     def working_identity(self, stack):
         return dict(

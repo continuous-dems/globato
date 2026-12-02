@@ -2,10 +2,11 @@
 
 Each filter pass compares source cells with an interpolated working DEM built
 from selected targets and fixed references: an ordinary MultiStack followed by
-the configured ``ms_binary_cudem`` interpolator. Everything runs in the
-calling process, so the fetchez registries, caches, patches and logging that
-the main build uses also apply to the working DEMs (barrier lookup,
-dist2coast reuse, errors in the main log).
+the configured working-DEM hooks (by default ``ms_binary_cudem``), run as a
+fetchez child pipeline of the build. Everything runs in the calling process, so
+the fetchez registries, caches, patches and logging that the main build uses
+also apply to the working DEMs (barrier lookup, dist2coast reuse, errors in the
+main log), and cancelling the build cancels them.
 """
 
 import contextlib
@@ -14,7 +15,6 @@ import os
 import shutil
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import rasterio
 
@@ -28,15 +28,27 @@ class WorkingSurface:
     """Build or reuse the working DEM for one rejection-mask state.
 
     ``stack`` is a MultiStackHook used only for ``create_accumulator``.
-    ``interpolators`` is a factory returning fresh raster hooks for each build,
+    ``hooks`` lists the working-DEM hooks as recipe ``global_hooks`` entries
+    (``{"name": ..., "args": {...}}``); they are compiled afresh for each build,
     so no runtime state is carried from one build to the next. ``cache_root``
     is where raster hooks resolve shared dependencies (``auto_barriers``,
-    dist2coast), the same place the main build uses.
+    dist2coast), the same place the main build uses. ``context`` is the
+    build's FetchContext, the parent of each working-DEM pipeline.
     """
 
-    def __init__(self, stack, interpolators, sources, region, cache_root, workers=1):
+    def __init__(
+        self,
+        stack,
+        hooks,
+        sources,
+        region,
+        cache_root,
+        workers=1,
+        context=None,
+    ):
         self.stack = stack
-        self.interpolators = interpolators
+        self.hooks = [dict(h) for h in hooks]
+        self.context = context
         self.sources = sources
         self.region = region
         self.cache_root = str(cache_root)
@@ -151,36 +163,47 @@ class WorkingSurface:
         return details
 
     def _interpolate(self, stack_path, work):
-        """Run the interpolator chain on the working stack, inside ``work``."""
-        # Raster hooks write scratch files under ./tmp and resolve shared
-        # dependencies below the module's outdir. Give them the work folder
-        # and the shared cache root.
-        mod = SimpleNamespace(
-            region=self.region, name="stack_qc_context", outdir=self.cache_root
+        """Run the working-DEM hooks on the working stack, inside ``work``."""
+        from fetchez.core import FetchContext
+        from fetchez.modules.scratch import Scratch
+        from fetchez.recipe import Recipe, RecipeContext
+
+        # Raster hooks resolve shared dependencies (barriers, dist2coast) below
+        # the entry owner's outdir: own the input with the shared cache root.
+        owner = Scratch(src_region=self.region, outdir=self.cache_root, use_cache=False)
+        entry = dict(
+            url=f"file://{stack_path}",
+            dst_fn=stack_path,
+            data_type="raster",
+            status=0,
+            artifacts={"multi_stack": stack_path},
         )
-        entries = [
-            (mod, dict(dst_fn=stack_path, artifacts={"multi_stack": stack_path}))
-        ]
-        hooks = self.interpolators()
         started = time.monotonic()
-        try:
-            with contextlib.chdir(work):
-                for i, hook in enumerate(hooks):
-                    for field in ("output", "output_path"):
-                        if hasattr(hook, field):
-                            setattr(
-                                hook,
-                                field,
-                                str(work / f"{i:02}_{hook.name.replace('-', '_')}.tif"),
-                            )
-                    if hasattr(hook, "keep_steps"):
-                        hook.keep_steps = False
-                    entries = hook.run(entries)
-        finally:
-            for hook in hooks:
-                teardown = getattr(hook, "teardown", None)
-                if callable(teardown):
-                    teardown()
+        # Raster hooks write scratch files under ./tmp, fixed when they are made.
+        with contextlib.chdir(work):
+            plan = Recipe.from_dict(
+                dict(project=dict(name="stack_qc_context"), global_hooks=self.hooks)
+            ).compile(
+                RecipeContext(
+                    region=self.region,
+                    region_srs=self.region.srs,
+                    name="stack_qc_context",
+                    outdir=work,
+                    tile_dir=work,
+                )
+            )
+            for i, hook in enumerate(plan.global_hooks):
+                for field in ("output", "output_path"):
+                    if hasattr(hook, field):
+                        setattr(
+                            hook,
+                            field,
+                            str(work / f"{i:02}_{hook.name.replace('-', '_')}.tif"),
+                        )
+                if hasattr(hook, "keep_steps"):
+                    hook.keep_steps = False
+            child = FetchContext(plan=plan, parent=self.context, scratch=owner)
+            entries = plan.execute(context=child, inputs=[(owner, entry)])
         if len(entries) != 1:
             raise RuntimeError("Stack QC working DEM chain must produce one DEM")
         dem = Path(entries[0][1]["dst_fn"]).resolve()

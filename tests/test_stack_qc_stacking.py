@@ -167,25 +167,25 @@ def test_rebuilt_all_bands_exactly_match_native_replay_and_reuse_unchanged_block
         np.testing.assert_array_equal(actual.read(), wanted.read())
 
 
-def interpolators():
-    from globato.hooks.rasters.binary_cudem import BinaryCudemStepDown
-
-    return [
-        BinaryCudemStepDown(
+HOOKS = [
+    dict(
+        name="ms_binary_cudem",
+        args=dict(
             steps=1,
             resolutions="3/9",
             weights=".5",
             algos="raster_fill/raster_fill",
             barrier=None,
             inland_decay_dist=0,
-        )
-    ]
+        ),
+    )
+]
 
 
 def test_unchanged_winning_state_skips_native_interpolation(tmp_path):
     # In supercede mode the lower-weight source is hidden by better observations.
     stack, region, records = fixture(tmp_path, "supercede")
-    builder = WorkingSurface(stack, interpolators, records, region, tmp_path)
+    builder = WorkingSurface(stack, HOOKS, records, region, tmp_path)
     baseline = builder(None, tmp_path / "baseline")
     manifest = tmp_path / "manifest.json"
     io.write(manifest, mask(tmp_path, records, "loser"))
@@ -199,9 +199,34 @@ def test_unchanged_winning_state_skips_native_interpolation(tmp_path):
     assert builder(manifest, tmp_path / "updated") == baseline
 
 
+def test_working_dem_runs_as_child_pipeline_with_shared_cache(tmp_path, monkeypatch):
+    """Raster hooks resolve barriers and dist2coast below the build's cache root,
+    and run in a child of the build's context."""
+    from fetchez.core import FetchContext
+    from globato.hooks.rasters.binary_cudem import BinaryCudemStepDown
+
+    seen = []
+    original = BinaryCudemStepDown.process_raster
+
+    def record(self, src_path, dst_path, entry):
+        seen.append((self.cache_dir, self.current_mod.region, self.context))
+        return original(self, src_path, dst_path, entry)
+
+    monkeypatch.setattr(BinaryCudemStepDown, "process_raster", record)
+    stack, region, records = fixture(tmp_path, "mean")
+    parent = FetchContext()
+    cache_root = tmp_path / "shared_cache"
+    builder = WorkingSurface(stack, HOOKS, records, region, cache_root, context=parent)
+    assert Path(builder(None, tmp_path / "baseline")).is_file()
+    ((cache_dir, owner_region, context),) = seen
+    assert cache_dir == str(cache_root)
+    assert owner_region.to_list() == region.to_list()
+    assert context.parent is parent
+
+
 def test_changed_fusion_state_invalidates_cached_context(tmp_path):
     stack, region, records = fixture(tmp_path, "mean")
-    builder = WorkingSurface(stack, interpolators, records, region, tmp_path)
+    builder = WorkingSurface(stack, HOOKS, records, region, tmp_path)
     builder(None, tmp_path / "baseline")
     with Path(builder.previous["state"]).open("ab") as stream:
         stream.write(b"changed")

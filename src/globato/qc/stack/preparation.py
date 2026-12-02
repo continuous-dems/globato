@@ -233,11 +233,12 @@ def run_filter(
             return result, True
         builder = WorkingSurface(
             stack,
-            qc.interpolator_hooks,
+            qc.working_hooks(),
             sorted([*records, *references], key=lambda r: r["source_id"]),
             region,
             cache_root_for(module),
             workers=qc.workers,
+            context=getattr(qc, "context", None),
         )
         logger.info("Stack QC %s: building the initial working DEM", module.name)
         baseline = builder(None, cache / "baseline")
