@@ -454,7 +454,9 @@ def test_recipe_selector_matches_instance_id_without_changing_dataset_identity()
 
 
 @pytest.mark.parametrize("hook_type", ["stack_qc", "stack_qc_grid"])
-def test_direct_hook_execution_without_recipe_plan_uses_entry_owner_ids(hook_type):
+def test_direct_hook_execution_without_recipe_plan_uses_entry_owner_ids(
+    hook_type, caplog
+):
     """Direct run_fetchez-style hooks have a context but no compiled plan."""
     from fetchez.core import FetchContext
     from globato.hooks.filters.stack_qc import StackQC, StackQCGrid
@@ -465,6 +467,8 @@ def test_direct_hook_execution_without_recipe_plan_uses_entry_owner_ids(hook_typ
     hook.context = FetchContext()  # plan is None for direct run_fetchez().
     entry = {"url": "https://example.invalid/input.xyz"}
     assert hook.run([(mod, entry)]) == [(mod, entry)]
+    if hook_type == "stack_qc":
+        assert "no entries match modules ['other']" in caplog.text
 
 
 def test_generic_catalog_keeps_entry_labels_and_measured_pass_semantics():

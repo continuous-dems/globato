@@ -408,6 +408,13 @@ class StackQC(FetchHook):
                     )
                 continue
             selected.append((mod, entry))
+        if self.modules and not selected and plan is None:
+            # With a compiled recipe an unmatched selector already failed above;
+            # without one (direct run_fetchez), say so instead of doing nothing.
+            logger.warning(
+                "stack_qc: no entries match modules %s; nothing is filtered",
+                self.modules,
+            )
         if not selected and not references:
             return entries
         if self.add_ref_modules and any(
