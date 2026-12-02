@@ -2,7 +2,6 @@
 
 import numpy as np
 from .graph import metric
-from .native_paths import measure as native_measure
 
 
 def measure(
@@ -33,27 +32,6 @@ def measure(
         eligible &= eligible_mask[valid]
     centers = np.flatnonzero(eligible).astype(np.int32)
     m = len(centers)
-    if native_measure(
-        g,
-        seed,
-        centers,
-        steps,
-        radius_m,
-        connection_tolerance,
-        rejected,
-        accepted,
-        support,
-        squared,
-    ):
-        contacts = np.divide(
-            support * support, squared, out=np.zeros(n), where=squared > 0
-        )
-        return {
-            "rejected": rejected,
-            "accepted": accepted,
-            "contacts": contacts,
-            "context": context,
-        }
     ext = np.r_[seed, 0.0]
     for direction in range(8):
         # A fixed edge has the same penalty on every path that visits it.
