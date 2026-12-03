@@ -199,7 +199,12 @@ class FusionProvenance(FetchHook):
         for mod, entry in entries:
             path = (entry.get("artifacts") or {}).get(self.source_artifact)
             if path is None:
-                if self.missing == "error":
+                # As in stack_combine: an entry is missing its artifact only if
+                # it has a side-stack. stack_qc records nothing for a target
+                # with no measurements in the region (it only has a QC grid).
+                if self.missing == "error" and (entry.get("artifacts") or {}).get(
+                    "side-stack"
+                ):
                     raise ValueError(
                         f"Missing {self.source_artifact!r} for {entry.get('dst_fn')!r}"
                     )
