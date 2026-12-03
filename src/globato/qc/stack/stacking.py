@@ -10,8 +10,11 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from types import SimpleNamespace
 import numpy as np
 import rasterio
+from affine import Affine
+from rasterio.crs import CRS
 from rasterio.windows import Window
 from .grid import grid_offset
 from .sources import SourcePool
@@ -59,6 +62,22 @@ def _holds_data(info, window):
     return any((y, x) in stored for y in rows for x in cols)
 
 
+def _recorded_grid(record):
+    """The source grid recorded in its inventory entry, if complete.
+
+    Callers check the source file's fingerprint first, so it still matches.
+    """
+    g = record.get("grid", {})
+    if not {"crs", "affine", "shape"} <= set(g):
+        return None
+    return SimpleNamespace(
+        crs=CRS.from_string(g["crs"]),
+        transform=Affine(*g["affine"]),
+        height=int(g["shape"][0]),
+        width=int(g["shape"][1]),
+    )
+
+
 def overlap(record, window):
     dy, dx = record["offset"]
     h, w = record["grid"]["shape"]
@@ -98,8 +117,13 @@ def _block_state(
     block,
     window,
     written=None,
+    keep_clean=True,
 ):
-    """Rebuilt seven-band state for one global block (pure; no writes)."""
+    """Rebuilt seven-band state for one global block (pure; no writes).
+
+    An unchanged block returns its previous state, or None when
+    ``keep_clean`` is false (the target already holds it).
+    """
     key = f"{block[0]},{block[1]}"
     active = [
         r
@@ -107,7 +131,6 @@ def _block_state(
         if (memberships is None or key in memberships[r["source_id"]])
         and overlap(r, window)
     ]
-    before = old.read(window=window) if old is not None else None
     dirty = old is None
     for r in active:
         if r["source_id"] in changed_sources:
@@ -120,7 +143,9 @@ def _block_state(
                 break
     occupied, reads = [], 0
     if not dirty:
+        before = old.read(window=window) if keep_clean else None
         return before, False, False, occupied, reads
+    before = old.read(window=window) if old is not None else None
     data = np.zeros((7, int(window.height), int(window.width)), dtype="float64")
     for r in active:
         source, target = overlap(r, window)
@@ -156,13 +181,28 @@ def _bounded_map(executor, fn, items, ahead):
         yield pending.popleft().result()
 
 
-def rebuild(accumulator, records, manifest, previous=None, workers=1, store=None):
+def rebuild(
+    accumulator,
+    records,
+    manifest,
+    previous=None,
+    workers=1,
+    store=None,
+    incremental=False,
+    offsets=None,
+):
     """Write each global block once; return unchanged status and sparse source index.
 
     With ``workers`` > 1, blocks are read and reduced in threads (each with its
     own dataset handles) and written here in block order; the result does not
     depend on the worker count. ``store`` is a decoded source folder
     (store.py); stored sources are read from it instead of their GeoTIFFs.
+
+    With ``incremental``, the accumulator's state already holds ``previous``
+    (a copy of its state), so only rebuilt blocks are written. ``offsets`` is
+    a dict kept across rebuilds on the same grid: each source's offset is
+    computed once per source file (path and fingerprint) instead of opening
+    every source on every rebuild.
     """
     started = time.monotonic()
     if store is not None:
@@ -221,6 +261,7 @@ def rebuild(accumulator, records, manifest, previous=None, workers=1, store=None
             block,
             window,
             written,
+            not incremental,
         )
 
     executor = None
@@ -231,10 +272,22 @@ def rebuild(accumulator, records, manifest, previous=None, workers=1, store=None
                 if previous
                 else None
             )
+            grid_key = (str(dst.crs), tuple(dst.transform)[:6], dst.shape)
             for r in records:
-                src = pool.ds(r["path"])
-                r["offset"] = list(grid_offset(src, dst))
+                fp = r.get("fingerprint")
+                key = (
+                    (r["path"], tuple(sorted(fp.items())), grid_key)
+                    if offsets is not None and fp
+                    else None
+                )
+                if key is not None and key in offsets:
+                    r["offset"] = list(offsets[key])
+                else:
+                    r["offset"] = list(grid_offset(pool.ds(r["path"]), dst))
+                    if key is not None:
+                        offsets[key] = tuple(r["offset"])
                 if manifest and r.get("role") != "reference":
+                    src = _recorded_grid(r) or pool.ds(r["path"])
                     mask = pool.ds(manifest["masks"][r["source_id"]]["mask"])
                     if grid_offset(mask, src) != (0, 0) or (
                         mask.height,
@@ -268,6 +321,7 @@ def rebuild(accumulator, records, manifest, previous=None, workers=1, store=None
                         block,
                         window,
                         written,
+                        not incremental,
                     )
                     for block, window in windows
                 )
@@ -281,8 +335,9 @@ def rebuild(accumulator, records, manifest, previous=None, workers=1, store=None
                     source_reads += reads
                     for sid in block_occupied:
                         occupied[sid].append(key)
-                # A sparse state reads unwritten blocks as zero; skip the write.
-                if not (sparse and not np.any(data)):
+                # An incremental target already holds unchanged blocks, and a
+                # sparse state reads unwritten blocks as zero; skip those writes.
+                if data is not None and not (sparse and not np.any(data)):
                     dst.write(data, window=window)
                 if time.monotonic() - last_report >= 10 or number == len(windows):
                     logger.info(

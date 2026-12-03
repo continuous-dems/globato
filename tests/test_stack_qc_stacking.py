@@ -1,6 +1,7 @@
 """Exact cached block rebuild versus the existing native source-stream path."""
 
 from pathlib import Path
+import shutil
 import numpy as np
 import pytest
 import rasterio
@@ -114,13 +115,32 @@ def reference(stack, region, records, manifest, path):
         acc.close()
 
 
+@pytest.mark.parametrize("incremental", [False, True], ids=["fresh", "incremental"])
 @pytest.mark.parametrize("use_store", [False, True], ids=["geotiff", "store"])
 @pytest.mark.parametrize("strategy", ["mean", "weighted_mean", "mixed", "supercede"])
 @pytest.mark.parametrize("workers", [1, 3])
 def test_rebuilt_all_bands_exactly_match_native_replay_and_reuse_unchanged_blocks(
-    tmp_path, strategy, workers, use_store
+    tmp_path, strategy, workers, use_store, incremental
 ):
     stack, region, records = fixture(tmp_path, strategy)
+    offsets = {}  # kept across the rebuilds, as WorkingSurface does
+
+    def target(name, previous_state):
+        """A fresh state, or (incremental) a copy of the previous one."""
+        state = tmp_path / f"{name}.state.tif"
+        if incremental:
+            shutil.copyfile(previous_state, state)
+        return stack.create_accumulator(
+            region,
+            output=str(tmp_path / f"{name}.tif"),
+            state=str(state),
+            resume=incremental,
+        )
+
+    def same_state(acc, wanted):
+        with rasterio.open(acc.state_fn) as a, rasterio.open(wanted) as b:
+            np.testing.assert_array_equal(a.read(), b.read())
+
     store = None
     if use_store:
         # Sources read from the decoded store must stack exactly the same.
@@ -131,16 +151,21 @@ def test_rebuilt_all_bands_exactly_match_native_replay_and_reuse_unchanged_block
         output=str(tmp_path / "base.tif"),
         state=str(tmp_path / "base.state.tif"),
     )
-    details = rebuild(a, records, None, workers=workers, store=store)
+    details = rebuild(a, records, None, workers=workers, store=store, offsets=offsets)
     a.finalize(statistics=False)
     previous = dict(**details, state=a.state_fn, masks=None)
     current = mask(tmp_path, records, "one", source=2)
-    b = stack.create_accumulator(
-        region,
-        output=str(tmp_path / "update.tif"),
-        state=str(tmp_path / "update.state.tif"),
+    b = target("update", a.state_fn)
+    updated = rebuild(
+        b,
+        records,
+        current,
+        previous,
+        workers=workers,
+        store=store,
+        incremental=incremental,
+        offsets=offsets,
     )
-    updated = rebuild(b, records, current, previous, workers=workers, store=store)
     b.finalize(statistics=False)
     assert updated["timings"]["rebuilt_blocks"] == 1
     assert updated["timings"]["changed_blocks"] == 1
@@ -152,13 +177,10 @@ def test_rebuilt_all_bands_exactly_match_native_replay_and_reuse_unchanged_block
     expected = reference(stack, region, records, current, tmp_path / "reference.tif")
     with rasterio.open(b.output_fn) as actual, rasterio.open(expected) as wanted:
         np.testing.assert_array_equal(actual.read(), wanted.read())
+    same_state(b, tmp_path / "reference.state.tif")
     # Restoration-like reversal and a moved rejection must also be exact.
     moved = mask(tmp_path, records, "two", cell=(10, 400), source=2)
-    c = stack.create_accumulator(
-        region,
-        output=str(tmp_path / "moved.tif"),
-        state=str(tmp_path / "moved.state.tif"),
-    )
+    c = target("moved", b.state_fn)
     more = rebuild(
         c,
         records,
@@ -166,12 +188,15 @@ def test_rebuilt_all_bands_exactly_match_native_replay_and_reuse_unchanged_block
         dict(**updated, state=b.state_fn, masks=current),
         workers=workers,
         store=store,
+        incremental=incremental,
+        offsets=offsets,
     )
     c.finalize(statistics=False)
     assert more["timings"]["rebuilt_blocks"] == 2
     expected = reference(stack, region, records, moved, tmp_path / "reference2.tif")
     with rasterio.open(c.output_fn) as actual, rasterio.open(expected) as wanted:
         np.testing.assert_array_equal(actual.read(), wanted.read())
+    same_state(c, tmp_path / "reference2.state.tif")
 
 
 HOOKS = [

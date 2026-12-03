@@ -618,9 +618,19 @@ class MultiStackHook(FetchHook):
         self._accumulator = None
 
     def create_accumulator(
-        self, region, *, output, state=None, resume=False, sparse_state=False
+        self,
+        region,
+        *,
+        output,
+        state=None,
+        resume=False,
+        sparse_state=False,
+        compress_state=None,
     ):
-        """Create an independent native state without changing this hook's lifecycle."""
+        """Create an independent native state without changing this hook's lifecycle.
+
+        ``compress_state`` overrides the hook's setting for this state only.
+        """
 
         x_inc, y_inc = parse_increment_pair(self.res)
         logger.info(
@@ -639,7 +649,9 @@ class MultiStackHook(FetchHook):
             strategy=self.strategy,
             weight_threshold=self.weight_threshold,
             crs=self.crs,
-            compress_state=self.compress_state,
+            compress_state=(
+                self.compress_state if compress_state is None else compress_state
+            ),
             state_fn=state,
             resume=resume,
             sparse_state=sparse_state,

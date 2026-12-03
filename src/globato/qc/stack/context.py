@@ -59,6 +59,8 @@ class WorkingSurface:
         # Optional callable returning a decoded source folder (store.py),
         # called only when a stack is actually rebuilt.
         self.store = None
+        # Source offsets on the working grid, computed once per source file.
+        self._offsets = {}
 
     def __call__(self, manifest, output):
         started = time.perf_counter()
@@ -136,8 +138,19 @@ class WorkingSurface:
             ):
                 raise RuntimeError("QC rejection mask changed during QC")
         state = str(work / "fusion.tif")
+        if previous:
+            # Start from the previous state; the rebuild writes only the blocks
+            # that change. Working states are uncompressed so those blocks are
+            # rewritten in place (a compressed block is appended instead, and
+            # the copies would grow every pass).
+            shutil.copyfile(previous["state"], state)
         accumulator = self.stack.create_accumulator(
-            self.region, output=str(work / "stack.tif"), state=state, sparse_state=True
+            self.region,
+            output=str(work / "stack.tif"),
+            state=state,
+            resume=bool(previous),
+            sparse_state=True,
+            compress_state=False,
         )
         try:
             details = rebuild(
@@ -147,6 +160,8 @@ class WorkingSurface:
                 previous,
                 workers=self.workers,
                 store=self.store() if self.store else None,
+                incremental=bool(previous),
+                offsets=self._offsets,
             )
             details.update(state=state, masks=masks)
             if previous and details["timings"]["changed_blocks"] == 0:
