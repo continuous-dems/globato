@@ -56,6 +56,9 @@ class WorkingSurface:
         self.baseline = None
         self.previous = None
         self.profile_events = []
+        # Optional callable returning a decoded source folder (store.py),
+        # called only when a stack is actually rebuilt.
+        self.store = None
 
     def __call__(self, manifest, output):
         started = time.perf_counter()
@@ -138,7 +141,12 @@ class WorkingSurface:
         )
         try:
             details = rebuild(
-                accumulator, self.sources, masks, previous, workers=self.workers
+                accumulator,
+                self.sources,
+                masks,
+                previous,
+                workers=self.workers,
+                store=self.store() if self.store else None,
             )
             details.update(state=state, masks=masks)
             if previous and details["timings"]["changed_blocks"] == 0:

@@ -128,12 +128,16 @@ def _block_state(
             (written or {}).get(r["source_id"]), source
         ):
             continue  # Never-written blocks read as zeros; don't even open it.
-        src = pool.ds(r["path"])
-        if memberships is None:
-            if not np.any(src.read(2, window=source) > 0):
+        incoming = pool.store.bands(r, source) if pool.store is not None else None
+        if incoming is None:
+            src = pool.ds(r["path"])
+            if memberships is None and not np.any(src.read(2, window=source) > 0):
                 continue
+            incoming = src.read(window=source)
+        elif memberships is None and not np.any(incoming[1] > 0):
+            continue
+        if memberships is None:
             occupied.append(r["source_id"])
-        incoming = src.read(window=source)
         reads += 1
         incoming[:, flags(pool, manifest, r, source) == 1] = 0.0
         accumulator.reduce_state(data[(slice(None), *target)], incoming)
@@ -152,17 +156,20 @@ def _bounded_map(executor, fn, items, ahead):
         yield pending.popleft().result()
 
 
-def rebuild(accumulator, records, manifest, previous=None, workers=1):
+def rebuild(accumulator, records, manifest, previous=None, workers=1, store=None):
     """Write each global block once; return unchanged status and sparse source index.
 
     With ``workers`` > 1, blocks are read and reduced in threads (each with its
     own dataset handles) and written here in block order; the result does not
-    depend on the worker count.
+    depend on the worker count. ``store`` is a decoded source folder
+    (store.py); stored sources are read from it instead of their GeoTIFFs.
     """
     started = time.monotonic()
     dst = accumulator.dataset
     sparse = getattr(accumulator, "sparse_state", False) and not accumulator.resume
-    inventory = dict(grid=dict(shape=[dst.height, dst.width]), sources=records)
+    inventory = dict(
+        grid=dict(shape=[dst.height, dst.width]), sources=records, store=store
+    )
     pool = SourcePool(inventory)
     occupied = {r["source_id"]: [] for r in records}
     index = previous["source_blocks"] if previous else None

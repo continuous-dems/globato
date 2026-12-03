@@ -69,6 +69,18 @@ class SourcePool:
                     self._block_sources.setdefault(block, set()).add(position)
         self._active_window_key = None
         self._active_window_records = None
+        self.store = None
+        if inventory.get("store"):
+            from .store import SourceStore
+
+            self.store = SourceStore(inventory["store"])
+
+    def attach_store(self, folder):
+        """Read sources from a decoded store (see store.py), here and in workers."""
+        from .store import SourceStore
+
+        self.inv = dict(self.inv, store=str(folder))
+        self.store = SourceStore(folder)
 
     @staticmethod
     def _key(s):
@@ -148,23 +160,41 @@ class SourcePool:
             y0, x0 = max(s[0].start, dy), max(s[1].start, dx)
             y1, x1 = min(s[0].stop, dy + height), min(s[1].stop, dx + width)
             if y1 > y0 and x1 > x0 and self.intersects(r, s):
-                ds = self.ds(r["path"])
-                w = Window(x0 - dx, y0 - dy, x1 - x0, y1 - y0)
-                dst = (
-                    slice(y0 - s[0].start, y1 - s[0].start),
-                    slice(x0 - s[1].start, x1 - s[1].start),
+                stored = (
+                    self.store.window(r, y0 - dy, y1 - dy, x0 - dx, x1 - dx)
+                    if self.store is not None
+                    else None
                 )
-                b = (
-                    ds.read([1, 2, 3], window=w, masked=True)
-                    .astype("float32")
-                    .filled(np.nan)
-                )
+                if stored is not None:
+                    # Same float32 arithmetic as the GeoTIFF read below; cells
+                    # not stored have all bands 0, so they stay missing.
+                    rows, cols, bands = stored
+                    rows = rows + (y0 - s[0].start)
+                    cols = cols + (x0 - s[1].start)
+                    b = bands[:, :3].astype("float32").T
+                    ok = np.isfinite(b).all(axis=0) & (b[1] > 0) & (b[2] > 0)
+                    mean[rows, cols] = np.divide(
+                        b[0], b[2], out=np.full(ok.shape, np.nan, "float32"), where=ok
+                    )
+                    weight[rows, cols] = np.where(ok, b[2], 0)
+                else:
+                    ds = self.ds(r["path"])
+                    w = Window(x0 - dx, y0 - dy, x1 - x0, y1 - y0)
+                    dst = (
+                        slice(y0 - s[0].start, y1 - s[0].start),
+                        slice(x0 - s[1].start, x1 - s[1].start),
+                    )
+                    b = (
+                        ds.read([1, 2, 3], window=w, masked=True)
+                        .astype("float32")
+                        .filled(np.nan)
+                    )
+                    ok = np.isfinite(b).all(axis=0) & (b[1] > 0) & (b[2] > 0)
+                    mean[dst] = np.divide(
+                        b[0], b[2], out=np.full(ok.shape, np.nan, "float32"), where=ok
+                    )
+                    weight[dst] = np.where(ok, b[2], 0)
                 self.source_read_count += 1
-                ok = np.isfinite(b).all(axis=0) & (b[1] > 0) & (b[2] > 0)
-                mean[dst] = np.divide(
-                    b[0], b[2], out=np.full(ok.shape, np.nan, "float32"), where=ok
-                )
-                weight[dst] = np.where(ok, b[2], 0)
             valid = np.isfinite(mean)
             size = mean.nbytes + valid.nbytes + weight.nbytes
             if size <= self._window_cache_limit:

@@ -9,7 +9,7 @@ from rasterio.windows import Window
 from fetchez.spatial import Region
 from globato.hooks.sinks.multi_stack import MultiStackHook
 from globato.hooks.transforms.point_pixels import FUSION_BANDS
-from globato.qc.stack import io
+from globato.qc.stack import io, store as source_store
 from globato.qc.stack.context import WorkingSurface
 from globato.qc.stack.native import masked_stream
 from globato.qc.stack.stacking import rebuild
@@ -114,18 +114,24 @@ def reference(stack, region, records, manifest, path):
         acc.close()
 
 
+@pytest.mark.parametrize("use_store", [False, True], ids=["geotiff", "store"])
 @pytest.mark.parametrize("strategy", ["mean", "weighted_mean", "mixed", "supercede"])
 @pytest.mark.parametrize("workers", [1, 3])
 def test_rebuilt_all_bands_exactly_match_native_replay_and_reuse_unchanged_blocks(
-    tmp_path, strategy, workers
+    tmp_path, strategy, workers, use_store
 ):
     stack, region, records = fixture(tmp_path, strategy)
+    store = None
+    if use_store:
+        # Sources read from the decoded store must stack exactly the same.
+        store = str(tmp_path / "store")
+        assert all(source_store.build(records, store))
     a = stack.create_accumulator(
         region,
         output=str(tmp_path / "base.tif"),
         state=str(tmp_path / "base.state.tif"),
     )
-    details = rebuild(a, records, None, workers=workers)
+    details = rebuild(a, records, None, workers=workers, store=store)
     a.finalize(statistics=False)
     previous = dict(**details, state=a.state_fn, masks=None)
     current = mask(tmp_path, records, "one", source=2)
@@ -134,7 +140,7 @@ def test_rebuilt_all_bands_exactly_match_native_replay_and_reuse_unchanged_block
         output=str(tmp_path / "update.tif"),
         state=str(tmp_path / "update.state.tif"),
     )
-    updated = rebuild(b, records, current, previous, workers=workers)
+    updated = rebuild(b, records, current, previous, workers=workers, store=store)
     b.finalize(statistics=False)
     assert updated["timings"]["rebuilt_blocks"] == 1
     assert updated["timings"]["changed_blocks"] == 1
@@ -159,6 +165,7 @@ def test_rebuilt_all_bands_exactly_match_native_replay_and_reuse_unchanged_block
         moved,
         dict(**updated, state=b.state_fn, masks=current),
         workers=workers,
+        store=store,
     )
     c.finalize(statistics=False)
     assert more["timings"]["rebuilt_blocks"] == 2

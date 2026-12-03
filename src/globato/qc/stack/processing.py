@@ -5,10 +5,12 @@ aggressively filtered parents feed another pass; restoration runs once at end.
 """
 
 from pathlib import Path
+import shutil
 import time
 import numpy as np
 import rasterio
 from . import source_windows as removal, recovery, survey_coverage
+from . import store as source_store
 from .io import read, write, sha, digest, fingerprint, grid, log
 from .sources import SourcePool, zero
 
@@ -39,16 +41,34 @@ def process(inventory, settings, cache, build, workers=1):
     cache = Path(cache)
     cache.mkdir(parents=True, exist_ok=True)
     pool = SourcePool(inventory)
+    # Decoded sources for this run only (see store.py); a leftover from an
+    # interrupted run is rebuilt, never trusted.
+    store_dir = cache / "source_store"
+    shutil.rmtree(store_dir, ignore_errors=True)
     try:
-        return _process(inventory, settings, cache, build, pool, workers)
+        return _process(inventory, settings, cache, build, pool, workers, store_dir)
     finally:
         pool.close()
+        shutil.rmtree(store_dir, ignore_errors=True)
 
 
-def _process(inventory, settings, cache, build, pool, workers=1):
+def _process(inventory, settings, cache, build, pool, workers=1, store_dir=None):
     started = time.perf_counter()
     memo = {}
     verified = {}
+
+    def ensure_store():
+        """Decode the sources once, before the first step that reads them."""
+        if store_dir is None:
+            return None
+        if pool.store is None:
+            source_store.build(pool.all_records, store_dir, workers)
+            pool.attach_store(store_dir)
+        return str(store_dir)
+
+    if hasattr(build, "store"):
+        # Working-DEM builds that are not cached read the same store.
+        build.store = ensure_store
 
     def validate(path):
         d = read(path)
@@ -93,6 +113,7 @@ def _process(inventory, settings, cache, build, pool, workers=1):
         if path.exists():
             current = validate(path)
         else:
+            ensure_store()
             path, current = removal.reject(
                 pool,
                 parent,
@@ -150,6 +171,8 @@ def _process(inventory, settings, cache, build, pool, workers=1):
         log(
             "Stack QC: assessing original survey evidence for terrain recovery/coverage"
         )
+        if not (cache / "survey_quality.json").exists():
+            ensure_store()
         quality = survey_coverage.original_quality(
             pool, cache / "survey_quality.json", workers=workers
         )
@@ -164,6 +187,7 @@ def _process(inventory, settings, cache, build, pool, workers=1):
             final_path = Path(read(done)["manifest"])
             final = validate(final_path)
         else:
+            ensure_store()
             branches = recovery.restore(
                 pool,
                 parent,

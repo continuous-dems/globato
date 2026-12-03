@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 import rasterio
 from affine import Affine
-from globato.qc.stack import source_windows, recovery
+from globato.qc.stack import source_windows, recovery, store
 from globato.qc.stack.sources import SourcePool, MaskWriter, zero
 from globato.qc.stack.io import grid, sha, fingerprint
 
@@ -101,13 +101,18 @@ def fixture(case, out):
     return pool, folder / "baseline.tif", parent, quality
 
 
+@pytest.mark.parametrize("use_store", [False, True], ids=["geotiff", "store"])
 @pytest.mark.parametrize("case", ["valley", "ridge", "unknown", "competing"])
-def test_refactor_preserves_released_source_masks(tmp_path, case):
+def test_refactor_preserves_released_source_masks(tmp_path, case, use_store):
     golden = json.loads(
         (Path(__file__).parent / "data/stack_qc_v15_0_1_masks.json").read_text()
     )
     expected = {item["case"]: item for item in golden["cases"]}
     pool, baseline, parent, quality = fixture(case, tmp_path)
+    if use_store:
+        # Sources read from the decoded store must give the same masks.
+        store.build(pool.all_records, tmp_path / "store")
+        pool.attach_store(tmp_path / "store")
 
     def check(label, manifest):
         actual = dict(
