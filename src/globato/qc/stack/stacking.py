@@ -165,6 +165,11 @@ def rebuild(accumulator, records, manifest, previous=None, workers=1, store=None
     (store.py); stored sources are read from it instead of their GeoTIFFs.
     """
     started = time.monotonic()
+    if store is not None:
+        # Threads help only while GeoTIFF decoding (which releases the GIL)
+        # dominates; reading the store, the per-block numpy work contends for
+        # the GIL and four threads are slower than one.
+        workers = 1
     dst = accumulator.dataset
     sparse = getattr(accumulator, "sparse_state", False) and not accumulator.resume
     inventory = dict(
