@@ -69,6 +69,7 @@ class GlobatoDEMSchema(BaseSchema):
         binary = single("ms_binary_cudem", required=True)
         stream = single("raster_stream", required=True)
         qc = single("fusion_consistency")
+        stack_qc = single("stack_qc")
         fusion_provenance = single("fusion_provenance")
 
         if direct is not None:
@@ -87,8 +88,12 @@ class GlobatoDEMSchema(BaseSchema):
             )
             accumulator = None
 
-        if side is None and (qc is not None or fusion_provenance is not None):
-            errors.append("fusion_consistency/fusion_provenance requires side_stack")
+        if side is None and (
+            qc is not None or stack_qc is not None or fusion_provenance is not None
+        ):
+            errors.append(
+                "fusion_consistency/stack_qc/fusion_provenance requires side_stack"
+            )
 
         if (
             accumulator is not None
@@ -127,24 +132,39 @@ class GlobatoDEMSchema(BaseSchema):
                 errors.append("raster_stream.stage must be 'collection'")
 
         # Validate side-stack artifact edges, without requiring optional QC.
+        # A QC stage (fusion_consistency, stack_qc) reads the side-stack artifact
+        # and writes the one stack_combine reads; with both, they chain in order.
         if side is not None and combine is not None:
             side_artifact = _args(side[1]).get("output_artifact", "side-stack")
             expected_artifact = side_artifact
-            if qc is not None:
-                if not side[0] < qc[0] < combine[0]:
+            qc_stages = sorted(
+                (stage[0], name, stage[1], defaults)
+                for name, stage, defaults in (
+                    ("fusion_consistency", qc, {}),
+                    (
+                        "stack_qc",
+                        stack_qc,
+                        {
+                            "source_artifact": "side-stack",
+                            "output_artifact": "qc-side-stack",
+                        },
+                    ),
+                )
+                if stage is not None
+            )
+            for index, name, hook, defaults in qc_stages:
+                if not side[0] < index < combine[0]:
                     errors.append(
-                        "fusion_consistency must occur between side_stack and stack_combine"
+                        f"{name} must occur between side_stack and stack_combine"
                     )
-                qc_args = _args(qc[1])
-                if qc_args.get("source_artifact") != side_artifact:
+                qc_args = {**defaults, **_args(hook)}
+                if qc_args.get("source_artifact") != expected_artifact:
                     errors.append(
-                        "fusion_consistency.source_artifact must match side_stack artifact"
+                        f"{name}.source_artifact must match side_stack artifact"
                     )
                 expected_artifact = qc_args.get("output_artifact")
                 if not isinstance(expected_artifact, str) or not expected_artifact:
-                    errors.append(
-                        "fusion_consistency.output_artifact must be a nonempty name"
-                    )
+                    errors.append(f"{name}.output_artifact must be a nonempty name")
 
             combine_args = _args(combine[1])
             if combine_args.get("source_artifact") != expected_artifact:
