@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### FIXED
+* `stream-reproject` skipped the vertical shift for sources in a projected CRS (e.g. NOS BAGs in UTM, MLLW). Since 0.6.0 it builds the shift grid once a chunk has a point inside the grid's bounds, but it worked those bounds out in lon/lat while the points are in the source's own coordinates, so no point ever matched and the grid was never built. The bounds are now in the source's horizontal CRS, where Transformez puts the grid.
+
 ## [0.6.0 - 12-02-2026]
 
 ### ADDED
