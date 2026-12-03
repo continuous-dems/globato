@@ -99,3 +99,45 @@ def test_longitude_wrap_matches_raster_query():
     chunk["x"], chunk["y"] = 360 - 117.2, 32.7
 
     assert StreamReproject._any_in_grid(chunk, bounds)
+
+
+UTM_SRC = "EPSG:26910+5866"  # NAD83 / UTM 10N + MLLW depth, as in NOS BAGs
+
+
+def test_grid_bounds_in_source_crs_for_projected_source():
+    """A lon/lat region without an SRS gives bounds in the source's UTM metres."""
+
+    region = Region(-121.8, -121.45, 35.45, 35.8)
+    w, e, s, n, geographic = StreamReproject._grid_bounds(UTM_SRC, region)
+
+    assert not geographic
+    assert 590_000 < w < e < 650_000
+    assert 3_920_000 < s < n < 3_970_000
+
+
+def test_projected_source_in_region_builds_grid(hook):
+    """UTM points inside a lon/lat region get the vertical shift."""
+
+    region = Region(-121.8, -121.45, 35.45, 35.8)
+    entry = {
+        "stream": make_chunks([624_974.0, 625_000.0], [3_942_678.0, 3_942_700.0]),
+        "src_srs": UTM_SRC,
+    }
+    [(_, out)] = hook.run([(FakeModule(region), entry)])
+    out = np.concatenate(list(out["stream"]))
+
+    assert hook.builds == [UTM_SRC]
+    np.testing.assert_array_equal(out["z"], -8.5)
+
+
+def test_projected_source_outside_region_builds_no_grid(hook):
+    region = Region(-121.8, -121.45, 35.45, 35.8)
+    entry = {
+        "stream": make_chunks([400_000.0, 410_000.0], [3_700_000.0, 3_710_000.0]),
+        "src_srs": UTM_SRC,
+    }
+    [(_, out)] = hook.run([(FakeModule(region), entry)])
+    out = np.concatenate(list(out["stream"]))
+
+    assert hook.builds == []
+    np.testing.assert_array_equal(out["z"], -10.0)
