@@ -27,6 +27,205 @@ from fetchez.utils import float_or
 logger = logging.getLogger(__name__)
 
 
+# MB-System format 71 (.fbt) record IDs and data-record headers.
+FBT_V1, FBT_V2, FBT_V3 = 25700, 28270, 17476
+FBT_V4, FBT_V5 = 22068, 22069
+FBT_COMMENT1, FBT_COMMENT2 = 8995, 25443
+FBT_HEADERS = {
+    FBT_V5: (96, "dddddfffffffiiiiffbBBB"),
+    FBT_V4: (88, "dddddfffffffhhhhffbBBB"),
+    FBT_V3: (46, "hhhhhHHHHHHhhhhhiihhh"),
+    FBT_V2: (42, "hhhhhHHHHHHhhhhhhhhhh"),
+    FBT_V1: (36, "hhhhhHHHHHHhhhhhhh"),
+}
+
+
+def _fbt_records(buf):
+    """Parse the data-record headers of an .fbt file.
+
+    Returns per-record lists: byte offset of the beam flags, big-endian,
+    beams_bath, beams_amp, lon, lat, sensor_depth, heading, depth_scale and
+    distance_scale. Records are skipped, and reading stops, exactly where the
+    record-by-record reader did.
+    """
+    unpack_from = struct.unpack_from
+    size = len(buf)
+    pos = 0
+    records = []
+    while pos + 2 <= size:
+        le_flag = unpack_from("<H", buf, pos)[0]
+        be_flag = unpack_from(">H", buf, pos)[0]
+        pos += 2
+
+        # Check Asymmetric Modern Flags
+        if le_flag in (FBT_V4, FBT_V5):
+            endian, flag = "<", le_flag
+        elif be_flag in (FBT_V4, FBT_V5):
+            endian, flag = ">", be_flag
+
+        # Check Symmetric Legacy Flags
+        elif le_flag in (FBT_V1, FBT_V2, FBT_V3, FBT_COMMENT1, FBT_COMMENT2):
+            flag, endian = le_flag, "<"  # Default for comments
+            if flag in (FBT_V1, FBT_V2, FBT_V3):
+                # Peek at the year to determine the true endianness of the data.
+                # (Note: Old files often stored 2-digit years like '98')
+                if pos + 2 > size:
+                    raise ValueError("truncated legacy record")
+                y_le = unpack_from("<h", buf, pos)[0]
+                endian = "<" if 0 <= y_le <= 2050 else ">"
+        else:
+            continue
+
+        # Process Comments
+        if flag == FBT_COMMENT2:
+            pos += 128
+            continue
+        if flag == FBT_COMMENT1:
+            pos += 36 + 128
+            continue
+
+        # Read Data Headers
+        h_size, fmt = FBT_HEADERS[flag]
+        if pos + h_size > size:
+            break
+        h = unpack_from(endian + fmt, buf, pos)
+        pos += h_size
+        if flag in (FBT_V4, FBT_V5):
+            lon, lat, sensor_depth = h[1], h[2], h[3]
+            heading = h[5]
+            beams_bath, beams_amp, pixels_ss = h[12], h[13], h[14]
+            depth_scale, distance_scale = h[16], h[17]
+        else:
+            lon = (h[5] / 60.0) + (h[6] / 600000.0)
+            lat = (h[7] / 60.0) + (h[8] / 600000.0) - 90.0
+            heading = h[9] * 360.0 / 65536.0
+            beams_bath, beams_amp, pixels_ss = h[11], h[12], h[13]
+            depth_scale, distance_scale = h[14] / 1000.0, h[15] / 1000.0
+            sensor_depth = h[16] / 1000.0 if flag == FBT_V3 else 0.0
+
+        if beams_bath < 0 or beams_amp < 0 or pixels_ss < 0 or beams_bath > 10000:
+            logger.warning("Corrupt array lengths parsed. Falling back to mblist.")
+            continue
+
+        if lon > 180:
+            lon -= 360
+
+        # Beam flags (1 byte) and bath, across- and along-track (2 bytes each),
+        # then amplitudes; a record whose arrays are cut off ends the file.
+        need = beams_bath * 7 + (beams_amp * 2 if beams_amp > 0 else 0)
+        if pos + need > size:
+            break
+        records.append(
+            (
+                pos,
+                endian == ">",
+                beams_bath,
+                beams_amp,
+                lon,
+                lat,
+                sensor_depth,
+                heading,
+                depth_scale,
+                distance_scale,
+            )
+        )
+        pos += need
+        if pixels_ss > 0:
+            pos += pixels_ss * 2 * 3
+    return records
+
+
+def _int16_at(data, offsets, big):
+    """Signed 16-bit values at byte ``offsets`` (any alignment) of ``data``."""
+    lo = data[offsets].astype(np.uint16)
+    hi = data[offsets + 1].astype(np.uint16)
+    return np.where(big, (lo << 8) | hi, lo | (hi << 8)).view(np.int16)
+
+
+def read_fbt_beams(path):
+    """Beam columns of an .fbt file, or None when it holds no data records.
+
+    Headers are parsed record by record; the beam arrays of all records are
+    then decoded together, with the same per-beam arithmetic as decoding them
+    one record at a time, so the values are the same.
+    """
+    import mmap
+
+    with open(path, "rb") as f:
+        if os.fstat(f.fileno()).st_size == 0:
+            return None
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            records = _fbt_records(buf)
+            if not records:
+                return None
+            (
+                start,
+                big,
+                n,
+                n_amp,
+                lon,
+                lat,
+                sensor_depth,
+                heading,
+                depth_scale,
+                distance_scale,
+            ) = (np.array(v) for v in zip(*records))
+            n = n.astype(np.int64)
+            n_amp = n_amp.astype(np.int64)
+            record = np.repeat(np.arange(len(records)), n)
+            beam = np.arange(record.size) - np.repeat(np.cumsum(n) - n, n)
+            at = start.astype(np.int64)[record]
+            nb = n[record]
+            big_beam = big[record]
+            data = np.frombuffer(buf, np.uint8)
+            try:
+                beamflag = data[at + beam]
+                bath_raw = _int16_at(data, at + nb + 2 * beam, big_beam)
+                acrosstrack_raw = _int16_at(data, at + 3 * nb + 2 * beam, big_beam)
+                alongtrack_raw = _int16_at(data, at + 5 * nb + 2 * beam, big_beam)
+                # Amplitudes are kept only where there is one per sounding;
+                # anywhere else the record reader used float zeros.
+                has_amp = (n_amp > 0) & (n_amp == n)
+                amplitude = np.zeros(record.size, np.int16)
+                take = has_amp[record]
+                amplitude[take] = _int16_at(
+                    data, (at + 7 * nb + 2 * beam)[take], big_beam[take]
+                )
+            finally:
+                del data
+    if not has_amp.all():
+        amplitude = amplitude.astype("float64")
+
+    # Apply Scaling
+    bath = ((bath_raw * depth_scale[record]) + sensor_depth[record]) * -1
+    xtrack = acrosstrack_raw * distance_scale[record]
+    ltrack = alongtrack_raw * distance_scale[record]
+
+    heading_rad = np.radians(heading)
+    cos_h = np.cos(heading_rad)[record]
+    sin_h = np.sin(heading_rad)[record]
+
+    # Calculate physical offsets in meters
+    # (MB-System standard: X-Track is Starboard, L-Track is Forward)
+    delta_x = (ltrack * sin_h) + (xtrack * cos_h)
+    delta_y = (ltrack * cos_h) - (xtrack * sin_h)
+
+    # Convert meters to degrees
+    x_pos = lon[record] + (delta_x / (111111.0 * np.cos(np.radians(lat)))[record])
+    y_pos = lat[record] + (delta_y / 111111.0)
+
+    return {
+        "x": x_pos,
+        "y": y_pos,
+        "z": bath,
+        "beamflag": beamflag,
+        "crosstrack_distance": xtrack,
+        "heading": heading[record],
+        "ping": record,
+        "amplitude": amplitude,
+    }
+
+
 class MBSReader(BaseGlobatoReader):
     """Providing an mbsystem parser.
 
@@ -149,239 +348,16 @@ class MBSReader(BaseGlobatoReader):
 
         logger.debug(f"Attempting native Python binary read for {self.src_fn}")
 
-        all_x, all_y, all_z, all_flags, all_xtrack = [], [], [], [], []
-        all_heading, all_ping, all_amp = [], [], []
-        ping_counter = 0
-
-        # MB-System format ID constants
-        ID_V1, ID_V2, ID_V3 = 25700, 28270, 17476
-        ID_V4, ID_V5 = 22068, 22069
-        ID_COMMENT1, ID_COMMENT2 = 8995, 25443
-
         try:
-            with open(self.src_fn, "rb") as f:
-                while True:
-                    flag_bytes = f.read(2)
-                    if not flag_bytes or len(flag_bytes) < 2:
-                        break  # EOF
-
-                    le_flag = struct.unpack("<H", flag_bytes)[0]
-                    be_flag = struct.unpack(">H", flag_bytes)[0]
-
-                    # Check Asymmetric Modern Flags
-                    if le_flag in [ID_V4, ID_V5]:
-                        endian = "<"
-                        flag = le_flag
-                    elif be_flag in [ID_V4, ID_V5]:
-                        endian = ">"
-                        flag = be_flag
-
-                    # Check Symmetric Legacy Flags
-                    elif le_flag in [ID_V1, ID_V2, ID_V3, ID_COMMENT1, ID_COMMENT2]:
-                        flag = le_flag
-                        endian = "<"  # Default for comments
-
-                        # Peek at the year to determine the true endianness of the data!
-                        if flag in [ID_V1, ID_V2, ID_V3]:
-                            year_bytes = f.read(2)
-                            f.seek(-2, os.SEEK_CUR)  # Rewind the peek
-
-                            # If Little Endian yields a sane year (0-2050), it's Little Endian.
-                            # (Note: Old files often stored 2-digit years like '98')
-                            y_le = struct.unpack("<h", year_bytes)[0]
-                            if 0 <= y_le <= 2050:
-                                endian = "<"
-                            else:
-                                endian = ">"
-                    else:
-                        # logger.debug("Unknown FBT flag. Falling back to mblist.")
-                        # return None
-                        continue
-
-                    # Process Comments
-                    if flag == ID_COMMENT2:
-                        f.read(128)
-                        continue
-                    elif flag == ID_COMMENT1:
-                        f.read(36 + 128)
-                        continue
-
-                    # Read Data Headers
-                    if flag == ID_V5:
-                        h_size = 96
-                        h_bytes = f.read(h_size)
-                        if len(h_bytes) < h_size:
-                            break
-                        h = struct.unpack(endian + "dddddfffffffiiiiffbBBB", h_bytes)
-                        lon, lat, sensor_depth = h[1], h[2], h[3]
-                        heading = h[5]
-                        beams_bath, beams_amp, pixels_ss = h[12], h[13], h[14]
-                        depth_scale, distance_scale = h[16], h[17]
-
-                    elif flag == ID_V4:
-                        h_size = 88
-                        h_bytes = f.read(h_size)
-                        if len(h_bytes) < h_size:
-                            break
-                        h = struct.unpack(endian + "dddddfffffffhhhhffbBBB", h_bytes)
-                        lon, lat, sensor_depth = h[1], h[2], h[3]
-                        heading = h[5]
-                        beams_bath, beams_amp, pixels_ss = h[12], h[13], h[14]
-                        depth_scale, distance_scale = h[16], h[17]
-
-                    elif flag == ID_V3:
-                        h_size = 46
-                        h_bytes = f.read(h_size)
-                        if len(h_bytes) < h_size:
-                            break
-                        h = struct.unpack(endian + "hhhhhHHHHHHhhhhhiihhh", h_bytes)
-                        lon = (h[5] / 60.0) + (h[6] / 600000.0)
-                        lat = (h[7] / 60.0) + (h[8] / 600000.0) - 90.0
-                        heading = h[9] * 360.0 / 65536.0
-                        beams_bath, beams_amp, pixels_ss = h[11], h[12], h[13]
-                        depth_scale, distance_scale, sensor_depth = (
-                            h[14] / 1000.0,
-                            h[15] / 1000.0,
-                            h[16] / 1000.0,
-                        )
-
-                    elif flag == ID_V2:
-                        h_size = 42
-                        h_bytes = f.read(h_size)
-                        if len(h_bytes) < h_size:
-                            break
-                        h = struct.unpack(endian + "hhhhhHHHHHHhhhhhhhhhh", h_bytes)
-                        lon = (h[5] / 60.0) + (h[6] / 600000.0)
-                        lat = (h[7] / 60.0) + (h[8] / 600000.0) - 90.0
-                        heading = h[9] * 360.0 / 65536.0
-                        beams_bath, beams_amp, pixels_ss = h[11], h[12], h[13]
-                        depth_scale, distance_scale, sensor_depth = (
-                            h[14] / 1000.0,
-                            h[15] / 1000.0,
-                            0.0,
-                        )
-
-                    elif flag == ID_V1:
-                        h_size = 36
-                        h_bytes = f.read(h_size)
-                        if len(h_bytes) < h_size:
-                            break
-                        h = struct.unpack(endian + "hhhhhHHHHHHhhhhhhh", h_bytes)
-                        lon = (h[5] / 60.0) + (h[6] / 600000.0)
-                        lat = (h[7] / 60.0) + (h[8] / 600000.0) - 90.0
-                        heading = h[9] * 360.0 / 65536.0
-                        beams_bath, beams_amp, pixels_ss = h[11], h[12], h[13]
-                        depth_scale, distance_scale, sensor_depth = (
-                            h[14] / 1000.0,
-                            h[15] / 1000.0,
-                            0.0,
-                        )
-
-                    if (
-                        beams_bath < 0
-                        or beams_amp < 0
-                        or pixels_ss < 0
-                        or beams_bath > 10000
-                    ):
-                        logger.warning(
-                            "Corrupt array lengths parsed. Falling back to mblist."
-                        )
-                        continue
-                        # return None
-
-                    if lon > 180:
-                        lon -= 360
-
-                    # Read Data Arrays
-                    b_flags = f.read(beams_bath)
-                    if len(b_flags) < beams_bath:
-                        break
-                    beamflags = np.frombuffer(b_flags, dtype=np.uint8)
-
-                    b_bath = f.read(beams_bath * 2)
-                    if len(b_bath) < beams_bath * 2:
-                        break
-                    bath_raw = np.frombuffer(b_bath, dtype=f"{endian}i2")
-
-                    b_xtrack = f.read(beams_bath * 2)
-                    if len(b_xtrack) < beams_bath * 2:
-                        break
-                    acrosstrack_raw = np.frombuffer(b_xtrack, dtype=f"{endian}i2")
-
-                    b_ltrack = f.read(beams_bath * 2)
-                    if len(b_ltrack) < beams_bath * 2:
-                        break
-                    alongtrack_raw = np.frombuffer(b_ltrack, dtype=f"{endian}i2")
-
-                    if beams_amp > 0:
-                        b_amp = f.read(beams_amp * 2)
-                        if len(b_amp) < beams_amp * 2:
-                            break
-                        amp_raw = np.frombuffer(b_amp, dtype=f"{endian}i2")
-                    else:
-                        amp_raw = np.zeros(beams_bath)
-
-                    if pixels_ss > 0:
-                        f.read(pixels_ss * 2 * 3)
-
-                    # if beams_amp > 0:
-                    #     f.read(beams_amp * 2)
-                    # if pixels_ss > 0:
-                    #     f.read(pixels_ss * 2 * 3)
-
-                    # Apply Scaling
-                    bath = ((bath_raw * depth_scale) + sensor_depth) * -1
-                    xtrack = acrosstrack_raw * distance_scale
-                    ltrack = alongtrack_raw * distance_scale
-
-                    heading_rad = np.radians(heading)
-                    cos_h = np.cos(heading_rad)
-                    sin_h = np.sin(heading_rad)
-
-                    # Calculate physical offsets in meters
-                    # (MB-System standard: X-Track is Starboard, L-Track is Forward)
-                    delta_x = (ltrack * sin_h) + (xtrack * cos_h)
-                    delta_y = (ltrack * cos_h) - (xtrack * sin_h)
-
-                    # Convert meters to degrees
-                    x_pos = lon + (delta_x / (111111.0 * np.cos(np.radians(lat))))
-                    y_pos = lat + (delta_y / 111111.0)
-
-                    all_x.append(x_pos)
-                    all_y.append(y_pos)
-                    all_z.append(bath)
-                    all_flags.append(beamflags)
-                    all_xtrack.append(xtrack)
-
-                    all_heading.append(np.full(beams_bath, heading))
-                    all_ping.append(np.full(beams_bath, ping_counter))
-
-                    if len(amp_raw) == beams_bath:
-                        all_amp.append(amp_raw)
-                    else:
-                        all_amp.append(np.zeros(beams_bath))
-
-                    ping_counter += 1
-
+            columns = read_fbt_beams(self.src_fn)
         except Exception as e:
             logger.debug(f"Native Python FBT read failed: {e}. Falling back to mblist.")
             return None
 
-        if not all_x:
+        if columns is None:
             return None
 
-        df = pd.DataFrame(
-            {
-                "x": np.concatenate(all_x),
-                "y": np.concatenate(all_y),
-                "z": np.concatenate(all_z),
-                "beamflag": np.concatenate(all_flags),
-                "crosstrack_distance": np.concatenate(all_xtrack),
-                "heading": np.concatenate(all_heading),
-                "ping": np.concatenate(all_ping),
-                "amplitude": np.concatenate(all_amp),
-            }
-        )
+        df = pd.DataFrame(columns)
 
         # Remove points where the vessel's GPS dropped out (Null Island)
         df = df[~((df["x"].abs() < 0.1) & (df["y"].abs() < 0.1))]
