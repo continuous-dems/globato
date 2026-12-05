@@ -22,6 +22,7 @@ from .perspecto import perspecto_hillshade
 from .recipes import recipes_group
 from .process import process_cmd
 from .sidestack import sidestack_group
+from .river_source import river_source_cmd
 
 from fetchez.cli.run import run_recipe
 from fetchez.logging import configure_logging
@@ -73,6 +74,7 @@ class GlobatoMainGroup(FetchezMainGroup):
             "dump",
             "hillshade",
             "process",
+            "river-source",
         ],
         "Discovery": [
             "sidestack",
@@ -113,6 +115,7 @@ cli.add_command(perspecto_hillshade, name="hillshade")
 cli.add_command(recipes_group, name="recipes")
 cli.add_command(process_cmd, name="process")
 cli.add_command(sidestack_group, name="sidestack")
+cli.add_command(river_source_cmd)
 
 
 if __name__ == "__main__":

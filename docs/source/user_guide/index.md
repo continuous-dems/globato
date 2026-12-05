@@ -10,6 +10,7 @@ quickstart
 cli_usage
 point_pixels
 dem_generation
+river_source
 tnm_hydroflat
 ../raster_viz/README
 

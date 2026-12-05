@@ -10,15 +10,8 @@ import json
 from pathlib import Path
 import rasterio
 from pyproj import CRS
+from globato.utils import sha256_file as _sha256
 from .grid_native_fusion import inspect_fusion_state
-
-
-def _sha256(path):
-    sha = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for part in iter(lambda: fh.read(8 * 1024 * 1024), b""):
-            sha.update(part)
-    return sha.hexdigest()
 
 
 # Only the scientific, registered source policy belongs in the end-to-end
