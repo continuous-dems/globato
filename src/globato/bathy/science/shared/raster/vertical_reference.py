@@ -270,4 +270,4 @@ def write_raster_vertical_reference(
         if value is not None:
             tags[str(key)] = str(value)
     with rasterio.open(Path(path), "r+") as dataset:
-        dataset.update_tags(**tags)
+        dataset.update_tags(0, **tags)

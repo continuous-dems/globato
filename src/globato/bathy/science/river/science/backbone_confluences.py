@@ -37,7 +37,7 @@ def _nearest_bed_at_junction(
     *,
     junction_id: str,
 ) -> tuple[float | None, int, float | None]:
-    values = pd.to_numeric(frame.get("bed_backbone_z_m"), errors="coerce").to_numpy(
+    values = pd.to_numeric(frame["bed_backbone_z_m"], errors="coerce").to_numpy(
         dtype=float
     )
     distance = junction_distance(frame, junction_id)
@@ -45,9 +45,9 @@ def _nearest_bed_at_junction(
     if not np.any(finite):
         return None, 0, None
     minimum = float(np.nanmin(distance[finite]))
-    station = pd.to_numeric(
-        frame.get("station_downstream_m"), errors="coerce"
-    ).to_numpy(dtype=float)
+    station = pd.to_numeric(frame["station_downstream_m"], errors="coerce").to_numpy(
+        dtype=float
+    )
     ordered = np.sort(np.unique(station[np.isfinite(station)]))
     spacing = float(np.nanmedian(np.diff(ordered))) if ordered.size >= 2 else 0.0
     near = finite & (distance <= minimum + max(1.0e-6, spacing * 1.5))
@@ -55,10 +55,10 @@ def _nearest_bed_at_junction(
 
 
 def _bed_profile_roughness(frame: pd.DataFrame) -> float:
-    station = pd.to_numeric(
-        frame.get("station_downstream_m"), errors="coerce"
-    ).to_numpy(dtype=float)
-    values = pd.to_numeric(frame.get("bed_backbone_z_m"), errors="coerce").to_numpy(
+    station = pd.to_numeric(frame["station_downstream_m"], errors="coerce").to_numpy(
+        dtype=float
+    )
+    values = pd.to_numeric(frame["bed_backbone_z_m"], errors="coerce").to_numpy(
         dtype=float
     )
     finite = np.isfinite(station) & np.isfinite(values)
@@ -73,9 +73,9 @@ def _bed_profile_roughness(frame: pd.DataFrame) -> float:
 def _bed_transition_distance_m(
     parameters: BackboneConfluenceParameters, frame: pd.DataFrame
 ) -> float:
-    station = pd.to_numeric(
-        frame.get("station_downstream_m"), errors="coerce"
-    ).to_numpy(dtype=float)
+    station = pd.to_numeric(frame["station_downstream_m"], errors="coerce").to_numpy(
+        dtype=float
+    )
     finite_station = station[np.isfinite(station)]
     station_range = (
         float(np.nanmax(finite_station) - np.nanmin(finite_station))
@@ -161,7 +161,7 @@ def apply_network_confluence_bed_continuity(
             parent, junction_id=junction_id
         )
         child_values = pd.to_numeric(
-            child.get("bed_backbone_z_m"), errors="coerce"
+            child["bed_backbone_z_m"], errors="coerce"
         ).to_numpy(dtype=float)
         child_distance = junction_distance(child, junction_id)
         finite_child = np.isfinite(child_values) & np.isfinite(child_distance)

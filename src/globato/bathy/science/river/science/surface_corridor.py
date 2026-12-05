@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import geopandas as gpd
 import numpy as np
@@ -19,6 +19,7 @@ from rasterio.features import rasterize
 from rasterio.windows import Window
 from pyproj import Transformer
 from shapely.geometry import box
+from shapely.geometry.base import BaseGeometry
 from shapely.ops import transform as shp_transform
 from scipy.ndimage import label
 
@@ -197,7 +198,7 @@ def _canonical_nhdarea_polygons_for_flows(
 def _select_canonical_nhdarea_polygons(
     polygons: gpd.GeoDataFrame,
     canonical_flows: gpd.GeoDataFrame,
-) -> tuple[object, dict[str, float | int | str | None]]:
+) -> tuple[BaseGeometry, dict[str, float | int | str | None]]:
     """Retain full channel polygons genuinely traversed by the active canonical reaches."""
 
     canonical_length_m = float(canonical_flows.length.sum())
@@ -303,7 +304,7 @@ def rasterize_surface_association_zones(
         if selected.empty:
             raise RuntimeError("river_surface_empty_nhdarea_association_zones")
         shapes = [
-            (record.geometry, int(getattr(record, ZONE_COLUMN)))
+            (cast(BaseGeometry, record.geometry), int(getattr(record, ZONE_COLUMN)))
             for record in selected.itertuples(index=False)
         ]
         labels = rasterize(
@@ -360,7 +361,9 @@ def _build_canonical_corridor_mask(
             float(dataset.bounds.bottom),
             float(dataset.bounds.right),
             float(dataset.bounds.top),
-        ).buffer(_grid_resolution_m(dataset) * 1.5, cap_style=3, join_style=2)
+        ).buffer(
+            _grid_resolution_m(dataset) * 1.5, cap_style="square", join_style="mitre"
+        )
         polygons_work = polygons_work.loc[
             polygons_work.geometry.intersects(grid_footprint)
         ].copy()
@@ -533,7 +536,7 @@ def run_corridor_stage(
     return ctx.paths.river_corridor_solve, {
         "corridor_pixel_count": corridor_count,
         "corridor_source": "finite_solved_flowline_owned_components",
-        "canonical_reach_count": int(summary["canonical_reach_count"]),
+        "canonical_reach_count": cast(int, summary["canonical_reach_count"]),
     }
 
 

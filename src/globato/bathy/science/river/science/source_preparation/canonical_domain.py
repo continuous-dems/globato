@@ -337,8 +337,11 @@ def _canonical_polygons(
 ) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
     stream_river = _read_required_layer(source, SCAFFOLD_STREAM_RIVER_AREA_LAYER)
     context = _read_required_layer(source, SCAFFOLD_NHDAREA_CONTEXT_LAYER)
-    if stream_river.crs != selected.crs:
-        stream_river = stream_river.to_crs(selected.crs)
+    target_crs = selected.crs
+    if target_crs is None:
+        raise ValueError("river_canonical_selected_network_missing_crs")
+    if stream_river.crs != target_crs:
+        stream_river = stream_river.to_crs(target_crs)
 
     # The canonical flow layer may include topology-only NHD reaches that connect
     # modeled Stream/River reaches through an areal waterbody/artificial path.

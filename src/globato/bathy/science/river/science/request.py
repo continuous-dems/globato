@@ -31,8 +31,8 @@ class RiverRunRequest:
     measured_mask: Path | None
     river_guidance_mask: Path | None
     estuary_transition_mask: Path | None
+    source_permission_mask: Path
     canonical_source_domain: Any | None = None
-    source_permission_mask: Path | None = None
     exclude_measured_from_source: bool = True
     source_connected_water_mask: Path | None = None
 

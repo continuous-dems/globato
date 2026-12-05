@@ -9,9 +9,10 @@ bed-to-WSE shape.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import geopandas as gpd
 
@@ -21,6 +22,7 @@ import rasterio
 from rasterio.windows import Window
 from shapely import STRtree
 from shapely.geometry import GeometryCollection, LineString, MultiLineString, box
+from shapely.geometry.base import BaseGeometry
 from scipy.ndimage import distance_transform_edt, find_objects, label
 
 from globato.bathy.science.river.science.nhdarea_association import ZONE_COLUMN
@@ -405,7 +407,7 @@ def _surface_owner_profile_by_zone(
     traversal_by_zone: dict[int, dict[str, float]] = {}
 
     for record in work.itertuples(index=False):
-        geometry = record.geometry
+        geometry = cast(BaseGeometry, record.geometry)
         profile_key = str(record.surface_owner_profile_key)
         candidates = np.asarray(
             tree.query(geometry, predicate="intersects"), dtype=np.int64
@@ -444,7 +446,7 @@ def _prepare_surface_rasterization_flows(
     *,
     grid_ds,
     active_window: Window,
-) -> tuple[gpd.GeoDataFrame, dict[int, str], dict[int, object]]:
+) -> tuple[gpd.GeoDataFrame, dict[int, str], dict[int, BaseGeometry]]:
     """Prepare solved flow geometry and one 2-D profile owner per NHDArea zone."""
 
     required = {
@@ -467,7 +469,7 @@ def _prepare_surface_rasterization_flows(
     if polygon_parts.empty:
         raise ValueError("river_surface_empty_nhdarea_polygon_parts")
     zone_geometry = {
-        int(getattr(record, ZONE_COLUMN)): record.geometry
+        int(getattr(record, ZONE_COLUMN)): cast(BaseGeometry, record.geometry)
         for record in polygon_parts.itertuples(index=False)
     }
 
@@ -523,7 +525,7 @@ def _rasterize_profile_flow(
     active_transform,
     association_zone_labels: np.ndarray,
     surface_owner_by_zone: dict[int, str],
-    zone_geometry: dict[int, object],
+    zone_geometry: dict[int, BaseGeometry],
     bed_values: np.ndarray,
     wse_values: np.ndarray,
     confidence_values: np.ndarray,
@@ -560,9 +562,11 @@ def _rasterize_profile_flow(
         points = [part.interpolate(float(distance)) for distance in local_distances]
         xs = np.asarray([point.x for point in points], dtype=np.float64)
         ys = np.asarray([point.y for point in points], dtype=np.float64)
-        sample_rows, sample_cols = rasterio.transform.rowcol(active_transform, xs, ys)
-        sample_rows = np.asarray(sample_rows, dtype=np.int64)
-        sample_cols = np.asarray(sample_cols, dtype=np.int64)
+        raster_rows, raster_cols = rasterio.transform.rowcol(
+            active_transform, cast(Sequence[float], xs), cast(Sequence[float], ys)
+        )
+        sample_rows = np.asarray(raster_rows, dtype=np.int64)
+        sample_cols = np.asarray(raster_cols, dtype=np.int64)
         inside = (
             (sample_rows >= 0)
             & (sample_rows < shape[0])
@@ -603,7 +607,10 @@ def _rasterize_profile_flow(
         y = ys[inside]
         stations = sample_stations[inside]
         cell_x, cell_y = rasterio.transform.xy(
-            active_transform, rows, cols, offset="center"
+            active_transform,
+            cast(Sequence[int], rows),
+            cast(Sequence[int], cols),
+            offset="center",
         )
         distance_sq = (x - np.asarray(cell_x, dtype=np.float64)) ** 2 + (
             y - np.asarray(cell_y, dtype=np.float64)

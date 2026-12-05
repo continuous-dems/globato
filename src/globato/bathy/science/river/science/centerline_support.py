@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import geopandas as gpd
 import numpy as np
@@ -218,7 +219,11 @@ def sample_raster_to_points(
         if target_crs is None:
             raise RuntimeError("river_workflow_raster_missing_crs")
         if str(gdf.crs) != str(target_crs):
-            tx, ty = rio_transform(gdf.crs, target_crs, xs.tolist(), ys.tolist())
+            # Rasterio returns two lists when no z coordinates are supplied.
+            tx, ty = cast(
+                tuple[list[float], list[float]],
+                rio_transform(gdf.crs, target_crs, xs.tolist(), ys.tolist()),
+            )
             xs = np.asarray(tx, dtype=float)
             ys = np.asarray(ty, dtype=float)
             reprojected = True
@@ -230,7 +235,10 @@ def sample_raster_to_points(
         cols = np.full((len(gdf),), np.nan, dtype=float)
         if np.any(finite_xy):
             rr, cc = rasterio.transform.rowcol(
-                ds.transform, xs[finite_xy], ys[finite_xy], op=np.floor
+                ds.transform,
+                cast(Sequence[float], xs[finite_xy]),
+                cast(Sequence[float], ys[finite_xy]),
+                op=np.floor,
             )
             rows[finite_xy] = np.asarray(rr, dtype=float)
             cols[finite_xy] = np.asarray(cc, dtype=float)
@@ -281,7 +289,10 @@ def sample_raster_to_points(
                     selected_row = int(rr_abs[take])
                     selected_col = int(cc_abs[take])
                     vals[idx] = float(arr[selected_row, selected_col])
-                    cell_x, cell_y = ds.xy(selected_row, selected_col, offset="center")
+                    cell_x, cell_y = cast(
+                        tuple[float, float],
+                        ds.xy(selected_row, selected_col, offset="center"),
+                    )
                     snap_distance_m[idx] = float(
                         np.hypot(
                             float(cell_x) - float(xs[idx]),

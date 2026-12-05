@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypeVar
 
 import numpy as np
 import pandas as pd
@@ -135,7 +135,7 @@ def _nearest_anchor_distances(
     group_key = profile_group_key(frame)
     for key, indexes in group_key.groupby(group_key).groups.items():
         group = frame.loc[list(indexes)]
-        positions = frame.index.get_indexer(list(indexes))
+        positions = frame.index.get_indexer(pd.Index(indexes))
         group_station = canonical_downstream_station(group, group_key=str(key))
         anchors = np.unique(group_station[anchor_mask[positions]])
         if anchors.size == 0:
@@ -231,7 +231,7 @@ def _leave_one_anchor_out_uncertainty(
     group_key = profile_group_key(frame)
     for key, indexes in group_key.groupby(group_key).groups.items():
         group = frame.loc[list(indexes)]
-        positions = frame.index.get_indexer(list(indexes))
+        positions = frame.index.get_indexer(pd.Index(indexes))
         group_station = canonical_downstream_station(group, group_key=str(key))
         anchor_station, values = _unique_station_values(
             group_station[anchor_mask[positions]],
@@ -306,9 +306,12 @@ def _leave_one_anchor_out_uncertainty(
     return uncertainty, method, summaries
 
 
+_Frame = TypeVar("_Frame", bound=pd.DataFrame)
+
+
 def attach_river_backbone_uncertainty(
-    frame: pd.DataFrame,
-) -> tuple[pd.DataFrame, dict[str, Any]]:
+    frame: _Frame,
+) -> tuple[_Frame, dict[str, Any]]:
     """Attach advisory network-distance uncertainty to the centerline backbone."""
 
     out = frame.copy()
@@ -657,11 +660,11 @@ def _river_backbone_support_components(
 
 
 def attach_river_backbone_support_confidence(
-    frame: pd.DataFrame,
+    frame: _Frame,
     *,
     full_weight_radius_m: float = _FULL_SUPPORT_RADIUS_M,
     zero_weight_distance_m: float = _ZERO_SUPPORT_DISTANCE_M,
-) -> pd.DataFrame:
+) -> _Frame:
     """Return a copy with separate and combined river confidence fields."""
 
     out = frame.copy()

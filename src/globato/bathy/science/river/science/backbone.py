@@ -449,9 +449,9 @@ def construct_bed_backbone(
     merged["bed_backbone_adjustment_reason"] = merged["bed_backbone_adjustment_class"]
     junction_adjusted = (
         np.abs(
-            pd.to_numeric(
-                merged.get("junction_adjustment_m"), errors="coerce"
-            ).to_numpy(dtype=float)
+            pd.to_numeric(merged["junction_adjustment_m"], errors="coerce").to_numpy(
+                dtype=float
+            )
         )
         > 1.0e-9
     )

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from globato.bathy.science.shared.files import ensure_dir
@@ -104,9 +104,9 @@ class RiverWorkflowContext:
     product_cache_root: Path
     product_cache_index_path: Path
     product_cache_key: str
-    run_output_root: Path | None = None
+    run_output_root: Path
     logger_name: str = "river_workflow"
-    paths: RiverWorkflowPaths | None = None
+    paths: RiverWorkflowPaths = field(init=False)
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -119,25 +119,19 @@ class RiverWorkflowContext:
             "product_cache_index_path",
         ):
             object.__setattr__(self, field_name, Path(getattr(self, field_name)))
+        run_output_root = Path(self.run_output_root)
+        object.__setattr__(self, "run_output_root", run_output_root)
         object.__setattr__(
             self,
-            "run_output_root",
-            Path(self.run_output_root)
-            if self.run_output_root is not None
-            else Path(self.out_dir).parent,
-        )
-        if self.paths is None:
-            object.__setattr__(
-                self,
-                "paths",
-                build_river_workflow_paths(
-                    self.out_dir,
-                    work_root=(
-                        Path(self.run_output_root)
-                        / "scratch"
-                        / "derived_cache"
-                        / str(self.run_id)
-                        / "river_workflow"
-                    ),
+            "paths",
+            build_river_workflow_paths(
+                self.out_dir,
+                work_root=(
+                    run_output_root
+                    / "scratch"
+                    / "derived_cache"
+                    / str(self.run_id)
+                    / "river_workflow"
                 ),
-            )
+            ),
+        )

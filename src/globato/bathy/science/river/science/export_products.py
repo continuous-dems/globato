@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -141,7 +142,7 @@ def exact_window_from_template(
         )
 
 
-def _clean_profile(profile: dict[str, Any]) -> dict[str, Any]:
+def _clean_profile(profile: Mapping[str, Any]) -> dict[str, Any]:
     cleaned = dict(profile)
     for key in ("blockxsize", "blockysize", "BLOCKXSIZE", "BLOCKYSIZE"):
         cleaned.pop(key, None)

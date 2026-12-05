@@ -444,9 +444,7 @@ def run_observed_offset_stage(
     gdf.to_file(ctx.paths.centerline_observed_offset_points, driver="GPKG")
     validate_observed_offset_points_gpkg(ctx.paths.centerline_observed_offset_points)
     offsets = (
-        pd.to_numeric(gdf.get("observed_offset_m"), errors="coerce").to_numpy(
-            dtype=float
-        )
+        pd.to_numeric(gdf["observed_offset_m"], errors="coerce").to_numpy(dtype=float)
         if "observed_offset_m" in gdf.columns
         else np.asarray([], dtype=float)
     )

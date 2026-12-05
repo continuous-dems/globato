@@ -85,7 +85,7 @@ def construct_primary_surface(
         int(prepared.profile["width"]),
     )
     if prepared.no_guidance:
-        summary = {
+        summary: dict[str, Any] = {
             "corridor_pixel_count": int(request.corridor_pixel_count or 0),
             "continuous_centerline_pixel_count": 0,
             "finite_surface_count": 0,
@@ -344,7 +344,7 @@ def prepare_primary_surface_inputs(
     grid_path = Path(request.grid_result.solve_grid_template_path)
     corridor_path = Path(request.corridor_path)
     with rasterio.open(grid_path) as template_ds:
-        profile = template_ds.profile.copy()
+        profile = dict(template_ds.profile)
         transform = template_ds.transform
         pixel_size_x_m = float(abs(transform.a))
         pixel_size_y_m = float(abs(transform.e))

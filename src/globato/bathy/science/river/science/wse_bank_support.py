@@ -7,8 +7,9 @@ not assemble longitudinal WSE profiles or apply network continuity.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import geopandas as gpd
 import numpy as np
@@ -19,6 +20,7 @@ import rasterio
 from rasterio.windows import Window
 from shapely import STRtree, covers, points
 from shapely.geometry import LineString, Point, box
+from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points
 
 from globato.bathy.science.river.science.artifact_validation import (
@@ -359,14 +361,14 @@ def _sample_bank_endpoints_by_block(
         target_crs=ds.crs,
         failure_reason="river_wse_bank_endpoint_raster_transform_failed",
     )
-    rows, cols = rasterio.transform.rowcol(
+    raster_rows, raster_cols = rasterio.transform.rowcol(
         ds.transform,
-        endpoint_raster[:, 0],
-        endpoint_raster[:, 1],
+        cast(Sequence[float], endpoint_raster[:, 0]),
+        cast(Sequence[float], endpoint_raster[:, 1]),
         op=np.floor,
     )
-    rows = np.asarray(rows, dtype=np.int64)
-    cols = np.asarray(cols, dtype=np.int64)
+    rows = np.asarray(raster_rows, dtype=np.int64)
+    cols = np.asarray(raster_cols, dtype=np.int64)
     valid = (
         np.isfinite(endpoint_raster).all(axis=1)
         & (rows >= 0)
@@ -528,7 +530,7 @@ def _prepare_local_channel_geometry(
                 float(np.nanmin(centerline_metric_xy[:, 1])),
                 float(np.nanmax(centerline_metric_xy[:, 0])),
                 float(np.nanmax(centerline_metric_xy[:, 1])),
-            ).buffer(local_contact_m, cap_style=3, join_style=2)
+            ).buffer(local_contact_m, cap_style="square", join_style="mitre")
             polygon_parts = polygon_parts.loc[
                 polygon_parts.geometry.intersects(local_footprint)
             ].copy()
@@ -563,7 +565,7 @@ def _select_station_channel_components(
             "river_wse_missing_canonical_edge_id_for_polygon_association"
         )
     flow_geometry_by_edge = {
-        str(row.edge_id): row.geometry
+        str(row.edge_id): cast(BaseGeometry | None, row.geometry)
         for row in associated_flows[["edge_id", "geometry"]].itertuples(index=False)
     }
     local_components: list[Any | None] = [None] * len(centerline)

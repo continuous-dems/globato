@@ -247,8 +247,8 @@ def _run_river_science(ctx: RiverWorkflowContext) -> RiverWorkflowPipelineResult
     logger = logging.getLogger(ctx.logger_name)
     cached = load_river_product_cache(ctx)
     cache_reused = cached is not None
-    science_metrics = (
-        materialize_river_product_cache(ctx, cached) if cached is not None else None
+    science_metrics: dict[str, Any] = (
+        materialize_river_product_cache(ctx, cached) if cached is not None else {}
     )
 
     with _river_step(
@@ -299,7 +299,7 @@ def _run_river_science(ctx: RiverWorkflowContext) -> RiverWorkflowPipelineResult
                 wse_frame,
                 authoritative_bed_path,
             )
-            measurement_metrics = {
+            measurement_metrics: dict[str, Any] = {
                 "wse": {
                     "centerline_record_count": int(wse_metrics["record_count"] or 0),
                     "centerline_supported_count": int(

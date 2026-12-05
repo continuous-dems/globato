@@ -258,7 +258,7 @@ def prepare_profile_support(
 
     out = prepared.frame.copy()
     keys = profile_group_key(out).reset_index(drop=True)
-    station = pd.to_numeric(out.get("station_downstream_m"), errors="coerce").to_numpy(
+    station = pd.to_numeric(out["station_downstream_m"], errors="coerce").to_numpy(
         dtype=float
     )
     direction_valid = (
@@ -280,7 +280,7 @@ def prepare_profile_support(
     )
     station = station - station_min
 
-    bank_support = pd.to_numeric(out.get("wse_support_z_m"), errors="coerce").to_numpy(
+    bank_support = pd.to_numeric(out["wse_support_z_m"], errors="coerce").to_numpy(
         dtype=float
     )
     centerline_support = np.asarray(prepared.centerline_support_reference, dtype=float)

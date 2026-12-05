@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import geopandas as gpd
 import numpy as np
@@ -148,7 +148,8 @@ def _sample_centerline_raster_values(
                     width=min(int(block_width), int(ds.width) - col0),
                     height=min(int(block_height), int(ds.height) - row0),
                 )
-                data = ds.read(1, window=window, masked=True).filled(np.nan)
+                masked = cast(np.ma.MaskedArray, ds.read(1, window=window, masked=True))
+                data = masked.filled(np.nan)
                 rr = valid_rows[group] - row0
                 cc = valid_cols[group] - col0
                 sampled = np.asarray(data[rr, cc], dtype=float)
@@ -392,7 +393,7 @@ def prepare_wse_support(
         "excluded_internal_areal_routing_path",
     )
     canonical_station = (
-        pd.to_numeric(out.get("station_downstream_m"), errors="coerce")
+        pd.to_numeric(out["station_downstream_m"], errors="coerce")
         if "station_downstream_m" in out.columns
         else pd.Series(np.nan, index=out.index)
     )

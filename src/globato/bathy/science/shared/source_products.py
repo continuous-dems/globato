@@ -168,7 +168,7 @@ def publish_elevation_source(
     try:
         with rasterio.open(temporary, "w", **profile) as dst:
             dst.write(values, 1)
-            dst.update_tags(**tags)
+            dst.update_tags(0, **tags)
             dst.update_tags(
                 ROLE="modeled_bed_elevation",
                 AUTHORITATIVE="false",

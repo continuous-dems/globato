@@ -123,7 +123,7 @@ def stable_raster_data_identity(
                     h.update(arr.tobytes(order="C"))
             explicit_validity = _explicit_validity_identity(ds)
             tr = ds.transform
-            nodata = ds.nodata
+            nodata: float | str | None = ds.nodata
             if nodata is not None and np.isnan(nodata):
                 # A NaN sentinel must compare equal in independently read receipts.
                 nodata = "NaN"

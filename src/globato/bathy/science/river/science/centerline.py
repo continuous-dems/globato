@@ -136,9 +136,9 @@ def _select_active_numerical_flows(
 
     canonical = _validated_canonical_flows(flows)
     tolerance = max(0.0, float(contact_tolerance_m))
-    footprint = box(*[float(value) for value in grid_bounds])
+    footprint = box(*grid_bounds)
     if tolerance > 0.0:
-        footprint = footprint.buffer(tolerance, cap_style=3, join_style=2)
+        footprint = footprint.buffer(tolerance, cap_style="square", join_style="mitre")
     active = canonical.loc[canonical.geometry.intersects(footprint)].copy()
     if active.empty:
         raise RuntimeError(
@@ -205,9 +205,9 @@ def _mask_points_to_allowed(points_gdf, allowed_mask: Optional[np.ndarray], tran
     mask_bool = np.asarray(allowed_mask, dtype=bool)
     xs = points_gdf.geometry.x.to_numpy(dtype=float)
     ys = points_gdf.geometry.y.to_numpy(dtype=float)
-    rows, cols = rasterio.transform.rowcol(transform, xs, ys)
-    rows = np.asarray(rows, dtype=int)
-    cols = np.asarray(cols, dtype=int)
+    raster_rows, raster_cols = rasterio.transform.rowcol(transform, xs, ys)
+    rows = np.asarray(raster_rows, dtype=int)
+    cols = np.asarray(raster_cols, dtype=int)
     keep = (
         (rows >= 0)
         & (rows < mask_bool.shape[0])
