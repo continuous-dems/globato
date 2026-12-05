@@ -11,6 +11,7 @@ Some utility functions for globato. Taken from cudem.utils
 :license: MIT, see LICENSE for more details.
 """
 
+import hashlib
 import os
 import sys
 import shutil
@@ -36,6 +37,39 @@ logger = logging.getLogger(__name__)
 
 GLOBATO_SOURCE_TAG = "glob-stream"
 GLOBATO_BUILD_TAG = "globato-dem"
+
+
+def sha256_file(path):
+    """Return a SHA-256 digest of the file's bytes."""
+    with open(path, "rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def pava_non_decreasing(values):
+    """Return the least-squares non-decreasing fit using PAVA."""
+    y = np.asarray(values, dtype=float)
+    if y.size <= 1:
+        return y.copy()
+    starts, ends, weights, means = [], [], [], []
+    for i, v in enumerate(y):
+        starts.append(i)
+        ends.append(i + 1)
+        weights.append(1.0)
+        means.append(float(v))
+        while len(means) >= 2 and means[-2] > means[-1]:
+            w = weights[-2] + weights[-1]
+            m = (means[-2] * weights[-2] + means[-1] * weights[-1]) / w
+            ends[-2] = ends[-1]
+            weights[-2] = w
+            means[-2] = m
+            starts.pop()
+            ends.pop()
+            weights.pop()
+            means.pop()
+    out = np.empty_like(y)
+    for first, last, mean in zip(starts, ends, means):
+        out[first:last] = mean
+    return out
 
 
 def is_globato_source(meta):
