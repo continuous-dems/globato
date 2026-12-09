@@ -11,7 +11,7 @@ import heapq
 import logging
 import math
 from numbers import Integral
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence, cast
 
 from fetchez.spatial import region_center
 from fetchez.utils import wgs84_to_utm_zone
@@ -192,10 +192,16 @@ def _choose_component_root(component: pd.DataFrame) -> int:
     length. With no terminal candidate, use the smallest node ID as a
     deterministic fallback; this is not an observed hydraulic outlet.
     """
-    from_nodes = {_node_value(value) for value in component["from_node"]}
-    to_nodes = {_node_value(value) for value in component["to_node"]}
-    from_nodes.discard(None)
-    to_nodes.discard(None)
+    from_nodes = {
+        node
+        for value in component["from_node"]
+        if (node := _node_value(value)) is not None
+    }
+    to_nodes = {
+        node
+        for value in component["to_node"]
+        if (node := _node_value(value)) is not None
+    }
     terminal_candidates = sorted(to_nodes - from_nodes)
     if "terminal_flag" in component.columns:
         terminal_rows = component.loc[
@@ -204,8 +210,11 @@ def _choose_component_root(component: pd.DataFrame) -> int:
             .astype(int)
             == 1
         ]
-        explicit = [_node_value(value) for value in terminal_rows.get("to_node", [])]
-        explicit = [value for value in explicit if value is not None]
+        explicit = [
+            node
+            for value in terminal_rows.get("to_node", [])
+            if (node := _node_value(value)) is not None
+        ]
         if explicit:
             terminal_candidates = sorted(set(explicit))
     if terminal_candidates:
@@ -292,9 +301,9 @@ def _edge_rank_tuple(row: pd.Series) -> tuple[float, float, float, str]:
 
 def _directed_cycle_nodes(
     *,
-    upstream_nodes: Sequence[int],
-    downstream_nodes: Sequence[int],
-    valid_edges: Sequence[bool],
+    upstream_nodes: Iterable[int],
+    downstream_nodes: Iterable[int],
+    valid_edges: Iterable[bool],
 ) -> set[int]:
     """Find nodes left after topological sorting of direction-valid edges."""
     adjacency: dict[int, list[int]] = {}
@@ -458,7 +467,8 @@ def _annotate_canonical_profile_segments(
     edge_id_to_index = {str(row["edge_id"]): index for index, row in result.iterrows()}
     parent_by_profile: dict[tuple[str, str], str | None] = {}
     grouped = result.groupby(["component_id", "profile_group_id"], sort=False).groups
-    for (component_id, profile_id), indexes in grouped.items():
+    for group_key, indexes in grouped.items():
+        component_id, profile_id = cast(tuple[str, str], group_key)
         ordered = sorted(list(indexes), key=edge_sort_key)
         terminal = result.loc[ordered[-1]]
         parent_edge_id = terminal.get("parent_edge_id")
@@ -593,9 +603,9 @@ def _annotate_directed_topology(
         upstream_edges_by_node.setdefault(downstream, []).append(index)
 
     node_components: dict[int, str] = {}
-    for component_id, group in out.groupby("component_id", sort=True):
+    for component_key, group in out.groupby("component_id", sort=True):
         nodes = set(group["from_node"].astype(int)) | set(group["to_node"].astype(int))
-        node_components.update({int(node): str(component_id) for node in nodes})
+        node_components.update({int(node): str(component_key) for node in nodes})
     all_nodes = sorted(node_components)
     node_roles = {
         node: _junction_role(
@@ -622,13 +632,13 @@ def _annotate_directed_topology(
     # Visit nodes from farthest to nearest outlet so incoming branch orders
     # are available before assigning outgoing orders (Strahler-style).
     branch_order: dict[Any, int] = {}
-    for component_id, group in out.groupby("component_id", sort=True):
-        distances = component_node_distances[str(component_id)]
-        nodes = sorted(
+    for component_key, group in out.groupby("component_id", sort=True):
+        distances = component_node_distances[str(component_key)]
+        ordered_nodes = sorted(
             set(group["from_node"].astype(int)) | set(group["to_node"].astype(int)),
             key=lambda node: (-float(distances.get(node, 0.0)), node),
         )
-        for node in nodes:
+        for node in ordered_nodes:
             incoming = [
                 branch_order[index]
                 for index in upstream_edges_by_node.get(node, [])
@@ -672,7 +682,7 @@ def _annotate_directed_topology(
         downstream_node = int(row["downstream_node_id"])
         parent_index = max(
             downstream_edges_by_node.get(downstream_node, []),
-            key=lambda index: _edge_rank_tuple(out.loc[index]),
+            key=lambda index: _edge_rank_tuple(cast(pd.Series, out.loc[index])),
             default=None,
         )
         parent = out.loc[parent_index] if parent_index is not None else None
@@ -737,7 +747,7 @@ def _assign_endpoint_nodes(
         source_to_present.append(source_to is not None)
         # Reserve distinct IDs outside the range of the existing 56-bit
         # endpoint hash. Boundary pieces cannot snap to each other.
-        boundary_id = -(1 << 56) - 2 * int(index) - 1
+        boundary_id = -(1 << 56) - 2 * int(cast(int, index)) - 1
         from_node = source_from
         to_node = source_to
         if from_node is None:
@@ -899,8 +909,8 @@ def _prepare_flowlines(
         for index, row in component.iterrows():
             left = int(row["from_node"])
             right = int(row["to_node"])
-            station_from[index] = float(distances.get(left, 0.0))
-            station_to[index] = float(distances.get(right, 0.0))
+            station_from[cast(int, index)] = float(distances.get(left, 0.0))
+            station_to[cast(int, index)] = float(distances.get(right, 0.0))
     flows["root_node"] = [roots[str(value)] for value in flows["component_id"]]
     flows["s_m_from"] = pd.Series(station_from)
     flows["s_m_to"] = pd.Series(station_to)
