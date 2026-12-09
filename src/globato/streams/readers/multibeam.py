@@ -387,7 +387,10 @@ class MBSReader(BaseGlobatoReader):
         self.pitch_threshold = float_or(pitch_threshold, 5.0)
         self.kinematic_penalty = float_or(kinematic_penalty, 0.2)
         self.amp_penalty = float_or(amp_penalty, 0.5)
-        self.fbt_chunk_beams = int(float_or(fbt_chunk_beams, FBT_CHUNK_BEAMS))
+        chunk_beams = float_or(fbt_chunk_beams)
+        self.fbt_chunk_beams = (
+            FBT_CHUNK_BEAMS if chunk_beams is None else int(chunk_beams)
+        )
 
         self.weight = 1
         # if self.src_srs is None:
