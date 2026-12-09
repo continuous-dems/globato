@@ -24,7 +24,12 @@ def native_points(z):
 def test_side_stack_adds_overlapping_chunks_and_reuses_exact_state(tmp_path):
     region = Region(350000, 350012, 3749988, 3750000, srs="EPSG:32611")
     module = SimpleNamespace(
-        region=region, weight=1, uncertainty=0, hooks=[], _outdir=str(tmp_path)
+        name="test_source",
+        region=region,
+        weight=1,
+        uncertainty=0,
+        hooks=[],
+        _outdir=str(tmp_path),
     )
     entry = dict(
         url="file://overlap",
@@ -61,7 +66,12 @@ def test_side_stack_leaves_fusion_state_streams_alone(tmp_path):
     FusionState raster (e.g. from stack_qc_grid) is left as it is."""
     region = Region(350000, 350012, 3749988, 3750000, srs="EPSG:32611")
     module = SimpleNamespace(
-        region=region, weight=1, uncertainty=0, hooks=[], _outdir=str(tmp_path)
+        name="test_source",
+        region=region,
+        weight=1,
+        uncertainty=0,
+        hooks=[],
+        _outdir=str(tmp_path),
     )
     entry = dict(
         url="file://fusion",
@@ -80,7 +90,12 @@ def test_side_stack_leaves_fusion_state_streams_alone(tmp_path):
 def test_side_stack_refuses_untransformed_crs(tmp_path):
     region = Region(350000, 350012, 3749988, 3750000, srs="EPSG:32611")
     module = SimpleNamespace(
-        region=region, weight=1, uncertainty=0, hooks=[], _outdir=str(tmp_path)
+        name="test_source",
+        region=region,
+        weight=1,
+        uncertainty=0,
+        hooks=[],
+        _outdir=str(tmp_path),
     )
     entry = dict(
         url="file://wrong_crs",
@@ -99,7 +114,12 @@ def test_publishing_same_source_identity_does_not_replace_a_valid_cache(tmp_path
 
     region = Region(350000, 350012, 3749988, 3750000, srs="EPSG:32611")
     module = SimpleNamespace(
-        region=region, weight=1, uncertainty=0, hooks=[], _outdir=str(tmp_path)
+        name="test_source",
+        region=region,
+        weight=1,
+        uncertainty=0,
+        hooks=[],
+        _outdir=str(tmp_path),
     )
 
     def entry():
@@ -134,7 +154,12 @@ def test_first_download_identity_is_reusable_on_the_next_lookup(tmp_path):
 
     region = Region(350000, 350012, 3749988, 3750000, srs="EPSG:32611")
     module = SimpleNamespace(
-        region=region, weight=1, uncertainty=0, hooks=[], _outdir=str(tmp_path)
+        name="test_source",
+        region=region,
+        weight=1,
+        uncertainty=0,
+        hooks=[],
+        _outdir=str(tmp_path),
     )
     source = tmp_path / "download.xyz"
 
@@ -158,3 +183,24 @@ def test_first_download_identity_is_reusable_on_the_next_lookup(tmp_path):
     SideStackCheck(res="3", crs="EPSG:32611").run([(module, second)])
     assert second["_sidestack_hit"]
     assert first["artifacts"]["side-stack"] == second["_sidestack_path"]
+
+    first_digest = first["_sidestack_hash"]
+
+    # Simulate acquisition.
+    source.write_text("downloaded bytes")
+
+    first.update(
+        stream_type="point-stream",
+        stream=iter([native_points([-10])]),
+    )
+
+    SideStackGenerate(res="3", crs="EPSG:32611").run([(module, first)])
+
+    list(first["stream"])
+
+    second = entry()
+    SideStackCheck(res="3", crs="EPSG:32611").run([(module, second)])
+
+    assert second["_sidestack_hash"] == first_digest
+    assert second["_sidestack_hit"] is True
+    assert second["_sidestack_path"] == first["artifacts"]["side-stack"]

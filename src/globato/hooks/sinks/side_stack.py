@@ -340,7 +340,14 @@ def source_processing_identity(module, entry):
     )
     native = dict(entry)
     path = Path(entry.get("dst_fn") or "")
-    asset_hash = file_digest(path) if path.is_file() else None
+    url = str(entry.get("url") or "")
+
+    # Remote source identity must not depend on whether acquisition
+    # has already materialized the local file.
+    is_remote = url.startswith(("http://", "https://", "ftp://"))
+
+    asset_hash = file_digest(path) if not is_remote and path.is_file() else None
+    # asset_hash = file_digest(path) if path.is_file() else None
     selectors["asset_sha256"] = asset_hash
     if not native.get("url") and entry.get("dst_fn"):
         native["url"] = path.resolve().as_uri()
