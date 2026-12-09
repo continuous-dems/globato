@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ADDED
+* `stack_qc` hook: Stack QC source filtering and terrain restoration (from #285) as a collection-stage hook for `side_stack` + `stack_combine` recipes. It filters the named modules' measurements against working DEMs and records the accepted ones on the DEM grid as `qc-side-stack`, which `stack_combine` reads; other modules pass through unchanged. Each pass flags cells that disagree with the working DEM beyond the detection limits (`aggressiveness` levels 1-3, scaled by `threshold_scale`), keeps those supported by other surveys or a local plane fit, then restores supported ridges and valleys. `depth_scale_crossover` (off by default) widens the limits with depth below the crossover. The working DEMs come from `working_hooks` (default one `ms_binary_cudem` with the `interpolation` arguments), run as a fetchez child pipeline in the same process; they are deleted once a run no longer needs them (`keep_working_surfaces` keeps them). Results are cached on the inputs, settings and Stack QC code.
+* `stack_qc_grid` hook: with a finer `qc_res`, grids the filtered modules' points on Stack QC's grid during the stream stage (recorded as `stack-qc-grid`) and sums the accepted cells back onto the DEM grid. Single-module grids are cached like side-stacks, keyed on the source's processing identity. Listed before `side_stack`, which then leaves those entries alone. Also needed for joint QC of several modules.
+* `mrs-globato-stack-qc-crm` and `mrs-globato-stack-qc-cudem` build presets: `mrs-globato` (side-stacks) with `stack_qc` filtering multibeam (`mbdb`) in place of `fusion_consistency`, with `depth_scale_crossover: 700` (CRM: `stack_qc_grid` at 1/9" for the 1" DEM; CUDEM: on its own 1/9" grid). Working-DEM tier weights are 0, so every measured cell anchors every tier. Use them with a bundle whose `mbdb` has no `rq`, e.g. the new `crm-bathy-topo-stack-qc`. `mr-globato-crm`, `mr-globato-cudem` and `crm-bathy-topo` are unchanged.
+* `stack_qc_review` hook: optional HTML review (before/after hillshades) of Stack QC results, written after the final DEM; recipes and `globato build` add it with fetchez's `ensure-hook` modifier.
+
+### CHANGED
+* `multi_stack` dataset ids include an entry's `contribution_id` when it has one; ids of other entries are unchanged.
+
+### FIXED
+* `side_stack` added point chunks that revisit cells by overwriting them, losing earlier soundings; it now adds them. Its cache key also includes the source's processing identity (CRS, module hooks and their arguments, weights), so changing any of these rebuilds the side-stack (cache version 3, so older caches are rebuilt once). It also checks the input CRS and grid and publishes the cache file under a lock.
+* `ms_binary_cudem` left the coarsest tier without a weight, and raised IndexError, when the given weights ended in 0 with fewer entries than tiers (e.g. `[0, 0, 0]` for four resolutions).
+
 ## [0.6.1 - 12-03-2026]
 
 ### FIXED
@@ -28,10 +41,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Added `stack_combine` to construct a MultiStack and its FusionState directly from completed side-stack artifacts, using the existing `MultiStackAccumulator` for reduction and finalization.
 * Allow `stack_combine` to consume original or QC-adjusted side-stacks, with configurable handling of missing required artifacts.
 * `source_masks`, `provenance` and `stack_provenance` take a `source_artifact` argument. With it they run at the collection stage and read each entry's FusionState side-stack artifact (original or QC-adjusted) instead of its stream, so they work in `side_stack` + `stack_combine` recipes and reflect collection-stage filtering.
-* `stack_qc` hook: Stack QC source filtering and terrain restoration (from #285) as a collection-stage hook for `side_stack` + `stack_combine` recipes. It filters the named modules' side-stacks against working DEMs built in the same process and records the accepted measurements, on the DEM grid, as `qc-side-stack` (`output_artifact`); other modules' side-stacks pass through, so `stack_combine` reads `qc-side-stack`. Detection thresholds, window sizes, plane tolerance and restoration scales, and the working-DEM settings, are hook arguments. The working DEMs are built by `working_hooks` (recipe-style hook entries, default one `ms_binary_cudem` with the `interpolation` arguments), run as a fetchez child pipeline of the build. Results are cached on the filter's own inputs only.
-* `stack_qc_grid` hook: with a finer `qc_res`, grids the filtered modules' points on Stack QC's grid during the stream stage (cached like side-stacks, recorded as `stack-qc-grid`) for `stack_qc`. Listed before `side_stack`, which then leaves those entries alone.
-* `mrs-globato-stack-qc-crm` and `mrs-globato-stack-qc-cudem` build presets: `mrs-globato` (side-stacks) with `stack_qc` filtering multibeam (`mbdb`) in place of `fusion_consistency` (CRM: `stack_qc_grid` at 1/9" for the 1" DEM; CUDEM: on its own 1/9" grid). CRM tier weights are 0.6/0.4/0.2, so multibeam (stack weights ~0.8-0.95) is gridded at 1". Use them with a bundle whose `mbdb` has no `rq`, e.g. the new `crm-bathy-topo-stack-qc`. `mr-globato-crm`, `mr-globato-cudem` and `crm-bathy-topo` are unchanged.
-* `stack_qc_review` hook: optional HTML review (before/after hillshades) of Stack QC results, written after the final DEM.
 
 ### CHANGED
 * Updated standard recipes to use newly named schemas from Fetchez as well as to use the strict option.
@@ -46,10 +55,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Simplify cache identities using Fetchez's `dataset_id()` and contribution metadata instead of a separate Globato identity implementation. Retain grid, CRS, FusionState schema, and cache hash validation.
 * Updated globato build overrides to propagate resolution, CRS, and stacking configuration to `stack_combine`.
 * Updated `globato build` to use `ignore-failures` instead of `fail-fast`
-* `multi_stack` dataset ids include an entry's `contribution_id` when it has one; ids of other entries are unchanged.
-
-### FIXED
-* `side_stack` added point chunks that revisit cells by overwriting them, losing earlier soundings; it now adds them (side-stack cache version 2, so older caches are rebuilt). It also checks the input CRS and grid and publishes the cache file under a lock.
 * Resolution lists and x/y increments now use fetchez's `parse_increment_list` and `parse_increment_pair`, so they accept parenthesized fractions like `(1/9)s/(1/3)s/1s`. This covers `ms_cudem` and `ms_binary_cudem` resolutions, the `globato run` and `wafflez` resolution rescaling, and `multi_stack`/`simple_stack` `res`. An invalid increment in these lists now raises ValueError. Requires the next fetchez release.
 
 ### FIXED
