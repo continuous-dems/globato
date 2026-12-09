@@ -25,26 +25,3 @@ the same res, qc_res and crs to the module's hooks (Stack QC raises an error
 without it). The interpolation ladder stays written for the 1s grid; it is
 scaled down automatically. See the Stack QC user guide for units,
 integer nesting, processing bounds and optional coverage consumers.
-
-## Separate reproduction package
-
-The review ZIP includes three standalone comparison scripts under `examples/`
-and complete Linux commands in RUN.md. They are separate from production code:
-
-| Script | Comparison |
-| --- | --- |
-| `compare_resolutions.py` | Independent 1s final DEM versus averaged 1/9s final DEM |
-| `compare_qc_resolutions.py` | Accepted measured cells before final interpolation |
-| `fine_qc_native_1s.py` | Actual production qc_res=1/9s builds, retaining final 1s stack/interpolation |
-
-The third script derives its two recipes in the result folder and invokes
-ordinary Globato. It has no independent mask reducer or interpolator. The
-package also includes two local synthetic resolution smokes and a combined
-review generator; these validation drivers are not installed production hooks.
-
-Prior completed field evidence is preserved separately in that package:
-direct 1s versus averaged fine DEM RMSE was 25.40m at Redondo and 13.57m at LA;
-prior source-cell hybrid versus averaged fine was 3.01m and 3.53m. These measure
-processing sensitivity, not absolute accuracy. The prior context ladder differs
-from the new qc_res path and does not validate the new integration. Current
-field results and original-sounding review remain separate scientific gates.
