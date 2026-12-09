@@ -130,12 +130,14 @@ class StreamReproject(FetchHook):
 
     @staticmethod
     def _grid_bounds(src_srs, region):
-        """Lon/lat bounds of the shift grid Transformez would build for region.
+        """Bounds of the shift grid Transformez would build for region.
 
-        Transformez builds the grid in EPSG:4326 over the region (taken in the
-        region's own SRS, or the source's horizontal CRS when it has none).
-        Returns None when the bounds cannot be worked out, in which case the
-        grid is built at the first chunk, as before.
+        Transformez builds the grid over the region (in the region's own SRS,
+        EPSG:4326 when it has none) and reprojects it to the source's horizontal
+        CRS, the coordinates RasterQuery reads it with (the chunk's native x/y).
+        Returns (west, east, south, north, geographic) in that CRS, or None when
+        the bounds cannot be worked out, in which case the grid is built at the
+        first chunk, as before.
         """
 
         if region is None:
@@ -147,36 +149,39 @@ class StreamReproject(FetchHook):
 
         region_srs = getattr(region, "srs", None)
         try:
-            if region_srs:
-                region_crs = CRS.from_user_input(region_srs)
-            else:
-                region_crs = parse_reference(src_srs).horizontal
+            region_crs = (
+                CRS.from_user_input(region_srs) if region_srs else CRS.from_epsg(4326)
+            )
+            grid_crs = parse_reference(src_srs).horizontal or CRS.from_epsg(4326)
+            grid_crs = CRS.from_user_input(grid_crs)
+            if region_crs != grid_crs:
+                to_grid = Transformer.from_crs(region_crs, grid_crs, always_xy=True)
+                w, s, e, n = to_grid.transform_bounds(w, s, e, n)
         except (CRSError, ValueError):
             return None
-        if region_crs is None:
-            region_crs = CRS.from_epsg(4326)
-
-        if region_crs != CRS.from_epsg(4326):
-            to_wgs84 = Transformer.from_crs(region_crs, 4326, always_xy=True)
-            w, s, e, n = to_wgs84.transform_bounds(w, s, e, n)
-        return w, e, s, n
+        if not all(np.isfinite((w, e, s, n))):
+            return None
+        return w, e, s, n, grid_crs.is_geographic
 
     @staticmethod
     def _any_in_grid(chunk, bounds):
         """True when any point of the chunk falls inside the shift grid bounds.
 
-        Matches RasterQuery's lookup: native x/y, with the same longitude wrap.
+        Matches RasterQuery's lookup: native x/y, with the same longitude wrap
+        for a geographic grid.
         """
 
         x = np.asarray(chunk["x"], dtype="f8")
         y = np.asarray(chunk["y"], dtype="f8")
         if x.size == 0:
             return False
-        w, e, s, n = bounds
-        if w < 0:
-            x = np.where(x > 180, x - 360, x)
-        else:
-            x = np.where(x < 0, x + 360, x)
+        w, e, s, n = bounds[:4]
+        geographic = bounds[4] if len(bounds) > 4 else True
+        if geographic:
+            if w < 0:
+                x = np.where(x > 180, x - 360, x)
+            else:
+                x = np.where(x < 0, x + 360, x)
         return bool(np.any((x >= w) & (x <= e) & (y >= s) & (y <= n)))
 
     def _apply_transform(self, stream, src_srs, region):

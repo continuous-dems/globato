@@ -9,7 +9,22 @@ execution:
   threads: 4
 
 schemas:
-  - name: validate-recipe
+  - name: validate-components
+
+  - name: validate-dependencies
+
+  - name: validate-outputs
+    args:
+      strict: false
+
+  - name: validate-parameters
+    args:
+      strict: false
+
+  - name: validate-paths
+    args:
+      strict: false
+
   - name: globato-dem
 
 modifiers:
