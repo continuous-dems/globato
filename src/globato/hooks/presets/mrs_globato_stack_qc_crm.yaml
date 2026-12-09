@@ -57,6 +57,9 @@ hooks:
       terrain_restoration: 2
       max_passes: 5
       stop_when_stable: false
+      # Detection thresholds grow with depth below 700 m (at level 2 the 9x9
+      # limit becomes 0.5% of the local median depth); unchanged shallower.
+      depth_scale_crossover: 700
       interpolation:
         steps: 3
         resolutions: 1s/3s/9s/15s

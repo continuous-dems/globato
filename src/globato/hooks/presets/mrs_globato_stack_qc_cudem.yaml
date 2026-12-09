@@ -38,6 +38,9 @@ hooks:
       modules: mbdb
       res: .1111111s
       crs: "EPSG:4269+5703"
+      # Detection thresholds grow with depth below 700 m (at level 2 the 9x9
+      # limit becomes 0.5% of the local median depth); unchanged shallower.
+      depth_scale_crossover: 700
       interpolation:
         steps: 5
         resolutions: .1111111s/.3333333s/1s/3s/9s/15s

@@ -23,6 +23,10 @@ class Settings:
     stable_consecutive_passes: int = 2
     # Detection thresholds (metres) are multiplied by threshold_scale.
     threshold_scale: float = 1.0
+    # Depth scaling: where the working DEM's local (9x9) median is deeper than
+    # this many metres, the metre thresholds also grow by depth / crossover, so
+    # the 9x9 limit becomes local9 / crossover of the depth. 0 turns it off.
+    depth_scale_crossover_m: float = 0.0
     # Median windows (small/mid/large) and flank distances, in QC grid cells.
     median_windows: tuple = (3, 9, 25)
     flank_distances: tuple = (4, 6, 9, 12)
@@ -53,6 +57,16 @@ class Settings:
             for v in self.flank_distances
         ):
             raise ValueError("flank_distances must be positive cell counts")
+        crossover = self.depth_scale_crossover_m
+        if (
+            isinstance(crossover, bool)
+            or not isinstance(crossover, (int, float))
+            or not math.isfinite(crossover)
+            or crossover < 0
+        ):
+            raise ValueError(
+                "depth_scale_crossover_m must be 0 (off) or a positive depth"
+            )
         for key in (
             "threshold_scale",
             "plane_tolerance_m",
@@ -104,6 +118,11 @@ class Settings:
         return dict(
             method=self.method,
             threshold_scale=self.threshold_scale,
+            **(
+                {"depth_scale_crossover_m": self.depth_scale_crossover_m}
+                if self.depth_scale_crossover_m
+                else {}
+            ),
             median_windows=list(self.median_windows),
             flank_distances=list(self.flank_distances),
             plane_tolerance_m=self.plane_tolerance_m,

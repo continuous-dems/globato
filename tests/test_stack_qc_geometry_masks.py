@@ -93,3 +93,57 @@ def test_candidate_median_is_the_filter_value():
         geometry._median_at(z, 25, rows, cols, chunk=1000).reshape(z.shape),
         ndi.median_filter(z, size=25, mode="nearest"),
     )
+
+
+def _spike(depth, height, seed=0):
+    rng = np.random.default_rng(seed)
+    z = (-depth + rng.normal(0, 0.2, (60, 60))).astype("float32")
+    z[30, 30] -= height
+    return z
+
+
+@pytest.mark.parametrize("depth", [40.0, 400.0, 2000.0])
+def test_depth_scaling_off_by_default_matches_fixed_thresholds(depth):
+    z = _spike(depth, 12.0)
+    fixed = geometry.evidence(z)["masks"]
+    off = geometry.evidence(z, depth_crossover=0.0)["masks"]
+    for level in fixed:
+        np.testing.assert_array_equal(fixed[level], off[level])
+
+
+@pytest.mark.parametrize("depth", [40.0, 400.0, 690.0])
+def test_depth_scaling_changes_nothing_shallower_than_the_crossover(depth):
+    z = _spike(depth, 12.0)
+    fixed = geometry.evidence(z)["masks"]
+    scaled = geometry.evidence(z, depth_crossover=700.0)["masks"]
+    for level in fixed:
+        np.testing.assert_array_equal(fixed[level], scaled[level])
+
+
+def test_depth_scaling_raises_thresholds_in_deep_water():
+    # At 2,000 m the level-2 local limit is 3.5 * 2000 / 700 = 10 m.
+    level = 2
+    for height, fixed_hit, scaled_hit in (
+        (5.0, False, False),
+        (8.0, True, False),
+        (25.0, True, True),
+    ):
+        z = _spike(2000.0, height)
+        assert geometry.evidence(z)["masks"][level][30, 30] == fixed_hit, height
+        assert (
+            geometry.evidence(z, depth_crossover=700.0)["masks"][level][30, 30]
+            == scaled_hit
+        ), height
+
+
+def test_depth_scale_setting_is_validated_and_keyed():
+    from globato.qc.stack.settings import Settings
+
+    assert "depth_scale_crossover_m" not in Settings().science()
+    assert (
+        Settings(depth_scale_crossover_m=700.0).science()["depth_scale_crossover_m"]
+        == 700.0
+    )
+    for bad in (-1.0, float("nan"), True):
+        with pytest.raises(ValueError):
+            Settings(depth_scale_crossover_m=bad)

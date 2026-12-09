@@ -76,7 +76,12 @@ def _median_at(filled, size, rows, cols, chunk=4096):
 
 
 def evidence(
-    z, valid=None, levels=None, windows=DEFAULT_WINDOWS, flanks=DEFAULT_FLANKS
+    z,
+    valid=None,
+    levels=None,
+    windows=DEFAULT_WINDOWS,
+    flanks=DEFAULT_FLANKS,
+    depth_crossover=0.0,
 ):
     """Removal-candidate masks per level.
 
@@ -112,6 +117,19 @@ def evidence(
     m3 = ndi.median_filter(filled, size=small, mode="nearest")
     m9 = ndi.median_filter(filled, size=mid, mode="nearest")
     local9 = np.abs(filled - m9)
+    # Depth scaling: thresholds grow with the local median depth below the
+    # crossover (scale 1 above it and on land), so deep-water noise that is a
+    # small fraction of the depth is not taken for a blunder.
+    if depth_crossover:
+        scale = np.maximum(1.0, -m9 / np.float32(depth_crossover)).astype("float32")
+    else:
+        scale = None
+
+    def lim(value, at=None):
+        if scale is None:
+            return value
+        return value * (scale if at is None else scale[at])
+
     coherent_hits = {i: np.zeros(z.shape, dtype="uint8") for i in levels}
     for dr, dc in ((0, 1), (1, 0), (1, 1), (1, -1)):
         for distance in flanks:
@@ -120,14 +138,14 @@ def evidence(
             offset = np.abs(filled - 0.5 * (lf + rt))
             flank_agreement = np.abs(lf - rt)
             for level, t in levels.items():
-                hit = (offset >= t["flank"]) & (
+                hit = (offset >= lim(t["flank"])) & (
                     flank_agreement <= t["flank_similarity"]
                 )
                 coherent_hits[level] += hit.astype("uint8")
     # A level's local/line rule can only hold where these pre-tests pass at
     # that level, and each level passes only where some level does.
     pretest = {
-        level: (local9 >= t["local9"]) | (coherent_hits[level] >= 2)
+        level: (local9 >= lim(t["local9"])) | (coherent_hits[level] >= 2)
         for level, t in levels.items()
     }
     candidates = np.zeros(z.shape, dtype=bool)
@@ -138,9 +156,12 @@ def evidence(
     residual = np.abs(filled[rows, cols] - _median_at(filled, large, rows, cols))
     masks = {}
     for level, t in levels.items():
-        local = (local9[rows, cols] >= t["local9"]) & (residual >= t["local25"])
+        at = (rows, cols)
+        local = (local9[rows, cols] >= lim(t["local9"], at)) & (
+            residual >= lim(t["local25"], at)
+        )
         line = (coherent_hits[level][rows, cols] >= 2) & (
-            residual >= t["local25"] * 0.75
+            residual >= lim(t["local25"], at) * 0.75
         )
         mask = np.zeros(z.shape, dtype=bool)
         mask[rows, cols] = local | line

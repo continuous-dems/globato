@@ -48,6 +48,8 @@ def geometry(dem, out, levels, settings=None, workers=1):
     }
     blocks = list(windows(shape, 512, detector.halo(windows_, flanks)))
     options = dict(levels=thresholds, windows=windows_, flanks=flanks)
+    if settings is not None and settings.depth_scale_crossover_m:
+        options["depth_crossover"] = settings.depth_scale_crossover_m
     if workers > 1 and len(blocks) > 1:
         # Blocks are independent and each is computed exactly as below, so the
         # masks do not depend on the number of workers.
