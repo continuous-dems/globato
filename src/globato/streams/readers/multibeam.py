@@ -142,88 +142,196 @@ def _int16_at(data, offsets, big):
     return np.where(big, (lo << 8) | hi, lo | (hi << 8)).view(np.int16)
 
 
-def read_fbt_beams(path):
+# Beams decoded per chunk. Peak memory is a few hundred bytes per beam, so a
+# chunk of 1 million beams needs a few hundred MB, whatever the file's size.
+FBT_CHUNK_BEAMS = 1_000_000
+
+_FBT_FIELDS = (
+    "start",
+    "big",
+    "n",
+    "n_amp",
+    "lon",
+    "lat",
+    "sensor_depth",
+    "heading",
+    "depth_scale",
+    "distance_scale",
+)
+
+
+class FbtFile:
+    """An .fbt file opened for reading its beams in chunks of whole pings.
+
+    The data-record headers are parsed once on opening (``self.headers`` is
+    None when the file holds no data records). ``chunks`` then decodes the
+    beam arrays a batch of pings at a time, with the same per-beam arithmetic
+    as decoding the whole file at once, so the values are the same.
+    """
+
+    def __init__(self, path):
+        import mmap
+
+        self.headers = None
+        self._file = open(path, "rb")
+        self._buf = None
+        try:
+            if os.fstat(self._file.fileno()).st_size == 0:
+                return
+            self._buf = mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
+            records = _fbt_records(self._buf)
+        except BaseException:
+            self.close()
+            raise
+        if records:
+            cols = [np.array(v) for v in zip(*records)]
+            self.headers = dict(zip(_FBT_FIELDS, cols))
+            self.headers["n"] = self.headers["n"].astype(np.int64)
+            self.headers["n_amp"] = self.headers["n_amp"].astype(np.int64)
+            self.headers["start"] = self.headers["start"].astype(np.int64)
+            # Amplitudes are kept only where there is one per sounding;
+            # anywhere else the record reader used float zeros, file-wide.
+            has_amp = (self.headers["n_amp"] > 0) & (
+                self.headers["n_amp"] == self.headers["n"]
+            )
+            self.headers["has_amp"] = has_amp
+            self.float_amplitude = not has_amp.all()
+
+    def close(self):
+        if self._buf is not None:
+            self._buf.close()
+            self._buf = None
+        self._file.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    @property
+    def n_pings(self):
+        return 0 if self.headers is None else len(self.headers["n"])
+
+    def batches(self, chunk_beams=FBT_CHUNK_BEAMS):
+        """(first, end) ping ranges of about ``chunk_beams`` beams each."""
+        n = self.headers["n"]
+        if not chunk_beams:
+            return [(0, len(n))]
+        cum = np.cumsum(n)
+        bounds = [0]
+        while bounds[-1] < len(n):
+            lo = bounds[-1]
+            base = cum[lo - 1] if lo else 0
+            hi = int(np.searchsorted(cum, base + chunk_beams, side="right"))
+            bounds.append(max(hi, lo + 1))
+        return list(zip(bounds[:-1], bounds[1:]))
+
+    def chunks(self, chunk_beams=FBT_CHUNK_BEAMS, light=False):
+        """Yield the beam columns of each batch of pings.
+
+        With ``light`` only beamflag, amplitude, ping and a ``null_island``
+        mask are decoded (positions only for pings that could be within
+        0.1 degree of 0, 0), for a cheap first pass over the file.
+        """
+        for lo, hi in self.batches(chunk_beams):
+            cols = self._decode(lo, hi, light)
+            if cols is not None:
+                yield cols
+
+    def _decode(self, lo, hi, light):
+        h = {k: v[lo:hi] for k, v in self.headers.items()}
+        n = h["n"]
+        record = np.repeat(np.arange(hi - lo), n)
+        if record.size == 0:
+            return None
+        beam = np.arange(record.size) - np.repeat(np.cumsum(n) - n, n)
+        at = h["start"][record]
+        nb = n[record]
+        big_beam = h["big"][record]
+        data = np.frombuffer(self._buf, np.uint8)
+        try:
+            beamflag = data[at + beam]
+            amplitude = np.zeros(record.size, np.int16)
+            take = h["has_amp"][record]
+            amplitude[take] = _int16_at(
+                data, (at + 7 * nb + 2 * beam)[take], big_beam[take]
+            )
+            if self.float_amplitude:
+                amplitude = amplitude.astype("float64")
+            if light:
+                cols = {
+                    "beamflag": beamflag,
+                    "amplitude": amplitude,
+                    "ping": record + lo,
+                }
+                # |delta_x|, |delta_y| <= 2 * 32768 * distance_scale metres.
+                reach = 2 * 32768 * np.abs(h["distance_scale"]) / 111111.0
+                cos_lat = np.abs(np.cos(np.radians(h["lat"])))
+                far = (np.abs(h["lon"]) >= 0.1 + reach / cos_lat) | (
+                    np.abs(h["lat"]) >= 0.1 + reach
+                )
+                if far.all():
+                    cols["null_island"] = np.zeros(record.size, bool)
+                    return cols
+            bath_raw = _int16_at(data, at + nb + 2 * beam, big_beam)
+            acrosstrack_raw = _int16_at(data, at + 3 * nb + 2 * beam, big_beam)
+            alongtrack_raw = _int16_at(data, at + 5 * nb + 2 * beam, big_beam)
+        finally:
+            del data
+
+        # Apply Scaling
+        bath = ((bath_raw * h["depth_scale"][record]) + h["sensor_depth"][record]) * -1
+        xtrack = acrosstrack_raw * h["distance_scale"][record]
+        ltrack = alongtrack_raw * h["distance_scale"][record]
+
+        heading = h["heading"]
+        heading_rad = np.radians(heading)
+        cos_h = np.cos(heading_rad)[record]
+        sin_h = np.sin(heading_rad)[record]
+
+        # Calculate physical offsets in meters
+        # (MB-System standard: X-Track is Starboard, L-Track is Forward)
+        delta_x = (ltrack * sin_h) + (xtrack * cos_h)
+        delta_y = (ltrack * cos_h) - (xtrack * sin_h)
+
+        # Convert meters to degrees
+        lon, lat = h["lon"], h["lat"]
+        x_pos = lon[record] + (delta_x / (111111.0 * np.cos(np.radians(lat)))[record])
+        y_pos = lat[record] + (delta_y / 111111.0)
+
+        if light:
+            return {
+                "beamflag": beamflag,
+                "amplitude": amplitude,
+                "ping": record + lo,
+                "null_island": (np.abs(x_pos) < 0.1) & (np.abs(y_pos) < 0.1),
+            }
+        return {
+            "x": x_pos,
+            "y": y_pos,
+            "z": bath,
+            "beamflag": beamflag,
+            "crosstrack_distance": xtrack,
+            "heading": heading[record],
+            "ping": record + lo,
+            "amplitude": amplitude,
+        }
+
+
+def read_fbt_beams(path, chunk_beams=None):
     """Beam columns of an .fbt file, or None when it holds no data records.
 
-    Headers are parsed record by record; the beam arrays of all records are
-    then decoded together, with the same per-beam arithmetic as decoding them
-    one record at a time, so the values are the same.
+    Decodes the whole file at once unless ``chunk_beams`` is given, when the
+    columns are decoded in chunks and joined (the same values either way).
     """
-    import mmap
-
-    with open(path, "rb") as f:
-        if os.fstat(f.fileno()).st_size == 0:
+    with FbtFile(path) as fbt:
+        if fbt.headers is None:
             return None
-        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
-            records = _fbt_records(buf)
-            if not records:
-                return None
-            (
-                start,
-                big,
-                n,
-                n_amp,
-                lon,
-                lat,
-                sensor_depth,
-                heading,
-                depth_scale,
-                distance_scale,
-            ) = (np.array(v) for v in zip(*records))
-            n = n.astype(np.int64)
-            n_amp = n_amp.astype(np.int64)
-            record = np.repeat(np.arange(len(records)), n)
-            beam = np.arange(record.size) - np.repeat(np.cumsum(n) - n, n)
-            at = start.astype(np.int64)[record]
-            nb = n[record]
-            big_beam = big[record]
-            data = np.frombuffer(buf, np.uint8)
-            try:
-                beamflag = data[at + beam]
-                bath_raw = _int16_at(data, at + nb + 2 * beam, big_beam)
-                acrosstrack_raw = _int16_at(data, at + 3 * nb + 2 * beam, big_beam)
-                alongtrack_raw = _int16_at(data, at + 5 * nb + 2 * beam, big_beam)
-                # Amplitudes are kept only where there is one per sounding;
-                # anywhere else the record reader used float zeros.
-                has_amp = (n_amp > 0) & (n_amp == n)
-                amplitude = np.zeros(record.size, np.int16)
-                take = has_amp[record]
-                amplitude[take] = _int16_at(
-                    data, (at + 7 * nb + 2 * beam)[take], big_beam[take]
-                )
-            finally:
-                del data
-    if not has_amp.all():
-        amplitude = amplitude.astype("float64")
-
-    # Apply Scaling
-    bath = ((bath_raw * depth_scale[record]) + sensor_depth[record]) * -1
-    xtrack = acrosstrack_raw * distance_scale[record]
-    ltrack = alongtrack_raw * distance_scale[record]
-
-    heading_rad = np.radians(heading)
-    cos_h = np.cos(heading_rad)[record]
-    sin_h = np.sin(heading_rad)[record]
-
-    # Calculate physical offsets in meters
-    # (MB-System standard: X-Track is Starboard, L-Track is Forward)
-    delta_x = (ltrack * sin_h) + (xtrack * cos_h)
-    delta_y = (ltrack * cos_h) - (xtrack * sin_h)
-
-    # Convert meters to degrees
-    x_pos = lon[record] + (delta_x / (111111.0 * np.cos(np.radians(lat)))[record])
-    y_pos = lat[record] + (delta_y / 111111.0)
-
-    return {
-        "x": x_pos,
-        "y": y_pos,
-        "z": bath,
-        "beamflag": beamflag,
-        "crosstrack_distance": xtrack,
-        "heading": heading[record],
-        "ping": record,
-        "amplitude": amplitude,
-    }
+        parts = list(fbt.chunks(chunk_beams))
+    if not parts:
+        return None
+    return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
 
 
 class MBSReader(BaseGlobatoReader):
@@ -257,6 +365,7 @@ class MBSReader(BaseGlobatoReader):
         pitch_threshold=5.0,
         kinematic_penalty=0.2,
         amp_penalty=0.5,
+        fbt_chunk_beams=FBT_CHUNK_BEAMS,
         **kwargs,
     ):
         super().__init__(path, **kwargs)
@@ -278,6 +387,7 @@ class MBSReader(BaseGlobatoReader):
         self.pitch_threshold = float_or(pitch_threshold, 5.0)
         self.kinematic_penalty = float_or(kinematic_penalty, 0.2)
         self.amp_penalty = float_or(amp_penalty, 0.5)
+        self.fbt_chunk_beams = int(float_or(fbt_chunk_beams, FBT_CHUNK_BEAMS))
 
         self.weight = 1
         # if self.src_srs is None:
@@ -344,36 +454,97 @@ class MBSReader(BaseGlobatoReader):
     def read_native_fbt(self):
         """Natively reads MB-System Format 71 (.fbt) binary files.
         Supports modern V4/V5 formats and legacy V1/V2/V3 formats.
+
+        Returns a generator of DataFrames, one per chunk of about
+        ``fbt_chunk_beams`` beams, or None to fall back to mblist.
         """
 
         logger.debug(f"Attempting native Python binary read for {self.src_fn}")
 
         try:
-            columns = read_fbt_beams(self.src_fn)
+            fbt = FbtFile(self.src_fn)
         except Exception as e:
             logger.debug(f"Native Python FBT read failed: {e}. Falling back to mblist.")
             return None
 
-        if columns is None:
+        if fbt.headers is None:
+            fbt.close()
             return None
 
-        df = pd.DataFrame(columns)
+        try:
+            weighting = self._fbt_weighting(fbt) if self.auto_weight else None
+        except Exception as e:
+            fbt.close()
+            logger.debug(f"Native Python FBT read failed: {e}. Falling back to mblist.")
+            return None
 
-        # Remove points where the vessel's GPS dropped out (Null Island)
-        df = df[~((df["x"].abs() < 0.1) & (df["y"].abs() < 0.1))]
+        return self._fbt_frames(fbt, weighting)
 
+    def _fbt_kept(self, null_island, beamflag):
+        """Beams kept: GPS dropouts (Null Island) and, unless wanted, flagged."""
+        keep = ~null_island
         if not self.want_flagged:
-            df = df[df["beamflag"] == 0]
+            keep &= beamflag == 0
+        return keep
 
+    def _fbt_weighting(self, fbt):
+        """File-wide inputs to the dynamic weights, from a light first pass.
+
+        The amplitude penalty uses the 5th-95th percentile of the kept beams'
+        amplitudes, and the turn penalty each kept ping's heading change since
+        the previous kept ping, both over the whole file.
+        """
+        amps = []
+        kept_ping = np.zeros(fbt.n_pings, bool)
+        for cols in fbt.chunks(self.fbt_chunk_beams, light=True):
+            keep = self._fbt_kept(cols["null_island"], cols["beamflag"])
+            amps.append(cols["amplitude"][keep])
+            kept_ping[cols["ping"][keep]] = True
+
+        amplitude = pd.Series(np.concatenate(amps)) if amps else pd.Series([])
+        amp_range = None
+        if len(amplitude) and amplitude.max() > amplitude.min():
+            # (5th to 95th percentile) to ignore anomalous spikes
+            amp_range = (amplitude.quantile(0.05), amplitude.quantile(0.95))
+        del amps, amplitude
+
+        pings = np.flatnonzero(kept_ping)
+        ping_headings = pd.Series(fbt.headers["heading"][pings], index=pings)
+        heading_diffs = ping_headings.diff().abs()
+        heading_diffs = np.minimum(heading_diffs, 360 - heading_diffs)
+        rot = np.zeros(fbt.n_pings)
+        rot[pings] = heading_diffs.fillna(0).to_numpy()
+
+        src_inf = self.src_fn.replace(".fbt", ".inf")
+        return {
+            "meta": self._get_mbs_meta(src_inf),
+            "amp_range": amp_range,
+            "rot": rot,
+        }
+
+    def _fbt_frames(self, fbt, weighting):
+        with fbt:
+            for columns in fbt.chunks(self.fbt_chunk_beams):
+                df = pd.DataFrame(columns)
+                del columns
+                df = df[
+                    self._fbt_kept(
+                        ((df["x"].abs() < 0.1) & (df["y"].abs() < 0.1)).to_numpy(),
+                        df["beamflag"].to_numpy(),
+                    )
+                ]
+                if df.empty:
+                    continue
+                yield self._fbt_points(df, weighting)
+
+    def _fbt_points(self, df, weighting):
         if self.auto_uncertainty:
             u_depth = df["z"].abs() * 0.01  # 1% of depth
-            # u_xtrack = df["xtrack"].abs() * 0.05 if "xtrack" in df.columns else 0.0
             u_xtrack = (
                 df["crosstrack_distance"].abs() * 0.05
                 if "crosstrack_distance" in df.columns
                 else 0.0
             )
-            # print(u_xtrack)
             # u_speed = df["speed"] * 0.51 if "speed" in df.columns else 0.0
 
             df["u"] = np.sqrt(u_depth**2 + u_xtrack**2)  # + u_speed**2)
@@ -381,27 +552,15 @@ class MBSReader(BaseGlobatoReader):
             df["u"] = 0.0
 
         df["w"] = self.weight if self.weight else 1.0
-        if self.auto_weight:
-            src_inf = self.src_fn.replace(".fbt", ".inf")
-            meta = self._get_mbs_meta(src_inf)
-
-            ping_headings = df.groupby("ping")["heading"].first()
-            heading_diffs = ping_headings.diff().abs()
-            heading_diffs = np.minimum(heading_diffs, 360 - heading_diffs)
-
-            df["rot"] = df["ping"].map(heading_diffs.fillna(0))
+        if weighting is not None:
+            df["rot"] = weighting["rot"][df["ping"].to_numpy()]
 
             kinematic_factor = np.where(
                 df["rot"] > self.rot_threshold, self.kinematic_penalty, 1.0
             )
 
-            if (
-                "amplitude" in df.columns
-                and df["amplitude"].max() > df["amplitude"].min()
-            ):
-                # (5th to 95th percentile) to ignore anomalous spikes
-                p5 = df["amplitude"].quantile(0.05)
-                p95 = df["amplitude"].quantile(0.95)
+            if weighting["amp_range"] is not None:
+                p5, p95 = weighting["amp_range"]
 
                 # Normalize the amplitude from 0.0 to 1.0
                 amp_norm = (df["amplitude"] - p5) / (p95 - p5 + 1e-5)
@@ -416,7 +575,7 @@ class MBSReader(BaseGlobatoReader):
                 amp_factor = 1.0
 
             df["w"] = self._dynamic_weight_factors(
-                df, meta, kinematic_factor, amp_factor
+                df, weighting["meta"], kinematic_factor, amp_factor
             )
 
         else:
@@ -428,14 +587,14 @@ class MBSReader(BaseGlobatoReader):
 
     def _yield_raw_chunks(self):
         """Yield data, attempting native reader for .fbt files with a subprocess fallback."""
-        dataset = None
-
         if self.src_fn.lower().endswith(".fbt"):
-            dataset = self.read_native_fbt()
+            frames = self.read_native_fbt()
+            if frames is not None:
+                for df in frames:
+                    yield df.to_records(index=False)
+                return
 
-        if dataset is None:
-            dataset = self.read_mblist_ds()
-
+        dataset = self.read_mblist_ds()
         if dataset is not None and not dataset.empty:
             yield dataset.to_records(index=False)
 

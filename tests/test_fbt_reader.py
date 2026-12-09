@@ -16,6 +16,7 @@ from globato.streams.readers.multibeam import (
     FBT_V4,
     FBT_V5,
     FBT_HEADERS,
+    MBSReader,
     read_fbt_beams,
 )
 
@@ -317,6 +318,16 @@ def _same(path):
     for key in want:
         assert got[key].dtype == want[key].dtype, key
         np.testing.assert_array_equal(got[key], want[key], strict=True)
+    # Decoding in small chunks of whole pings gives the same columns (floats
+    # to the last bit, as NumPy's vectorized math may round them differently).
+    chunked = read_fbt_beams(path, chunk_beams=7)
+    assert list(chunked) == list(want)
+    for key in want:
+        assert chunked[key].dtype == want[key].dtype, key
+        if want[key].dtype.kind == "f":
+            np.testing.assert_allclose(chunked[key], want[key], rtol=1e-15, atol=0)
+        else:
+            np.testing.assert_array_equal(chunked[key], want[key], strict=True)
 
 
 @pytest.mark.parametrize("flag", [FBT_V1, FBT_V2, FBT_V3, FBT_V4, FBT_V5])
@@ -395,3 +406,33 @@ def test_real_files():
     assert paths
     for path in paths:
         _same(path)
+
+
+@pytest.mark.parametrize("auto_weight", [True, False])
+@pytest.mark.parametrize("want_flagged", [True, False])
+def test_reader_chunks_match_one_pass(tmp_path, auto_weight, want_flagged):
+    """Weights use file-wide amplitude percentiles and heading changes, so
+    reading in chunks gives the same points as reading the file at once."""
+    rng = np.random.default_rng(11)
+    parts = [_record(FBT_V5, "<", rng, int(b)) for b in rng.integers(1, 60, 80)]
+    path = _write(tmp_path / "f.fbt", parts)
+
+    def read(chunk):
+        reader = MBSReader(
+            path,
+            auto_weight=auto_weight,
+            want_flagged=want_flagged,
+            fbt_chunk_beams=chunk,
+        )
+        chunks = list(reader._yield_raw_chunks())
+        return len(chunks), np.concatenate(chunks)
+
+    n_whole, whole = read(10**9)
+    n_parts, parts = read(50)
+    assert n_whole == 1 and n_parts > 1
+    assert parts.dtype == whole.dtype
+    for name in whole.dtype.names:
+        if whole[name].dtype.kind == "f":
+            np.testing.assert_allclose(parts[name], whole[name], rtol=1e-15, atol=0)
+        else:
+            np.testing.assert_array_equal(parts[name], whole[name])
