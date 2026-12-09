@@ -16,8 +16,8 @@ from .io import write, sha, digest
 # Per SourcePool (one per worker process). A block touches hundreds of sources
 # on dense multibeam tiles; with fewer handles or less cache, sources are
 # reopened and decompressed again within the same block.
-WINDOW_CACHE_BYTES = 512 * 1024 * 1024
-OPEN_DATASETS = 512
+WINDOW_CACHE_BYTES = 128 * 1024 * 1024
+OPEN_DATASETS = 32
 
 
 class SourcePool:
@@ -121,12 +121,18 @@ class SourcePool:
 
     def ds(self, path, mode="r"):
         key = (str(path), mode)
-        if key not in self.open:
-            self.open[key] = rasterio.open(path, mode)
-            while len(self.open) > OPEN_DATASETS:
-                self.open.popitem(last=False)[1].close()
-        self.open.move_to_end(key)
-        return self.open[key]
+
+        if key in self.open:
+            self.open.move_to_end(key)
+            return self.open[key]
+
+        while len(self.open) >= OPEN_DATASETS:
+            _, old = self.open.popitem(last=False)
+            old.close()
+
+        ds = rasterio.open(path, mode)
+        self.open[key] = ds
+        return ds
 
     def close(self):
         for ds in self.open.values():
