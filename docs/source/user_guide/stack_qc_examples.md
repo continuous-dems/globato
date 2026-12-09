@@ -9,8 +9,7 @@ The repository contains four complete recipes in `examples/stack_qc/`:
 | `la_canyons_1_9.yaml` | LA Canyons, 1/9 arcsecond |
 | `la_canyons_1s.yaml` | LA Canyons, 1 arcsecond |
 
-All use NAD83 geographic bounds (EPSG:4269) and the same five established
-settings. They omit optional qc_res so QC follows each final grid. Use separate
+All use NAD83 geographic bounds (EPSG:4269) and the same filter settings. They omit optional qc_res so QC follows each final grid. Use separate
 output folders and stock Fetchez, with the normal Globato command:
 
 ```bash

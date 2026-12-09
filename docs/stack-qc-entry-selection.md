@@ -11,17 +11,19 @@ Fetchez source also already provides `contribution_id`, `set_contribution_id` an
 | --- | --- | --- |
 | Provider name (`dav`, `nos_hydro`) | Discovery/reader module type | Preserved |
 | `module_id()` | Fetchez's canonical module configuration and provider cache | Reused unchanged; a friendly label does not create another download identity |
-| Recipe `id` | Human-selected identity of one YAML declaration | New optional recipe metadata, carried as `module.recipe_id` |
-| `contribution_id` / `dataset_id()` | Native processed-source identity | Explicit recipe IDs enter the existing contribution mapping before manifest/cache hooks; other components are preserved |
+| Recipe `id` | Human-selected identity of one YAML declaration | Optional recipe metadata, carried as `module.instance_id`; duplicate IDs are rejected |
+| `contribution_id` / `dataset_id()` | Native processed-source identity | Unchanged: a recipe ID does not enter it, so labelling a declaration does not change its caches |
 | `stack_partition` | Existing DAV class-branch label | Existing class filters and sink behavior retained |
 | Source acquisition group | Scientific survey independence | Unchanged; recipe/module/class labels do not create independent survey votes |
-| Coverage bitmap bit | Where a contribution has accepted measurements | `provenance.group_by: recipe_id` distinguishes YAML declarations; legend links bits to recipe IDs and provider metadata |
+| Coverage bitmap bit | Where a contribution has accepted measurements | `provenance.group_by: instance_id` distinguishes YAML declarations; legend links bits to recipe IDs and provider metadata |
 
 The only new user concept is a readable recipe label. No new identity hash,
 provider alias registry, branch filter or stacking reducer is introduced. Core
 processed-source serialization remains Fetchez's responsibility. Globato's
 existing side-stack/QC keys consume that native identity, per-source content and
-weights as before. Source masks use the same native contribution ID when present.
+weights as before. Joint `stack_qc_grid` adds each selected invocation's weight
+and module ID to its private grid identity, so two declarations of the same
+source never share a QC grid.
 
 ## YAML
 
@@ -68,16 +70,16 @@ selectors such as `{module: dav, args: {survey_id: 4912}}` remain supported.
 Misspelled labels/providers fail before stream consumption when using compiled
 recipes. Spatially absent data from valid selections produce coverage warnings.
 
-Duplicate/empty labels are rejected before bundle deduplication and after
-expansion. Unnamed legacy declarations receive `entry_1`, `entry_2`, etc. as
-runtime display labels; use explicit IDs for stable user selection across recipe
-reordering and for intentionally separate same-file views. Only explicit IDs are
-added to processed contribution identity, preserving unlabeled legacy cache and
-stacking behavior. This does not authorize counting duplicate raw measurements
-as independent survey evidence.
+Duplicate or invalid labels are rejected when the recipe is compiled.
+Declarations without an `id` have no label (`instance_id` is `None`) and can be
+selected only by provider name or arguments. IDs do not enter processed
+contribution identity, so adding or renaming one does not change caches or
+stacking. This does not authorize counting duplicate raw measurements as
+independent survey evidence.
 
-`provenance.group_by` defaults to the historical `module` behavior. The new study
-uses `recipe_id`; `module_id` is also available for configuration-level grouping.
+`provenance.group_by` defaults to the historical `module` behavior.
+`instance_id` groups by recipe ID (every module then needs an `id`);
+`module_id` groups by Fetchez configuration.
 Instance bitmap modes require collection-stage `source_artifact` and support at
 most 32 instances, failing rather than overflowing. `source_masks` remains the
 native per-source option for larger inventories. The bitmap describes measured
@@ -95,13 +97,10 @@ No lidar class logic is reimplemented.
 
 ## Code ownership
 
-Fetchez owns recipe label validation/assignment, and the small core bridge that
-uses `set_contribution_id(entry, "recipe", label)` before cache/sink hooks.
+Fetchez owns recipe label validation and assignment (`instance_id`).
 Globato owns selection, native QC preparation, per-entry coverage, and optional
 review metadata. Regional recipes, result summarization and Raster Viz launchers
-stay outside production hooks. Optional recipe IDs are proposed in
-[Fetchez #526](https://github.com/continuous-dems/fetchez/pull/526); automatic final
-publication uses [Fetchez #525](https://github.com/continuous-dems/fetchez/pull/525).
-The local validation kit combines those exact PR revisions in a separate checkout.
-No VDatum acquisition change is required. Resolve the supported Fetchez dependency
-before merging the final Globato candidate.
+stay outside production hooks. Recipe IDs come from
+[Fetchez #526](https://github.com/continuous-dems/fetchez/pull/526), released in
+Fetchez 0.13.0; Globato requires Fetchez 0.13.4 or later. Automatic review
+pages come from the Fetchez `ensure-hook` recipe modifier.

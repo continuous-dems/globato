@@ -19,9 +19,11 @@ globato run examples/stack_qc/redondo_1s.yaml \
   --outdir /path/to/redondo_1s --shared-cache /path/to/data
 ```
 
-To evaluate finer QC on the 1s final grid, copy a 1s recipe and add
-`qc_res: "1/9s"` to its module's stack_qc args (the interpolation ladder stays
-written for the 1s grid; it is scaled down automatically). See the Stack QC user guide for units,
+To evaluate finer QC on the 1s final grid, copy a 1s recipe, add
+`qc_res: "1/9s"` to its module's stack_qc args, and add `stack_qc_grid` with
+the same res, qc_res and crs to the module's hooks (Stack QC raises an error
+without it). The interpolation ladder stays written for the 1s grid; it is
+scaled down automatically. See the Stack QC user guide for units,
 integer nesting, processing bounds and optional coverage consumers.
 
 ## Separate reproduction package

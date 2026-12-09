@@ -37,6 +37,7 @@ global_hooks:
       qc_res: 1/9s
       max_passes: 5
       stop_when_stable: false
+      depth_scale_crossover: 700
       interpolation:
         steps: 3
         resolutions: 1s/3s/9s/15s
@@ -55,7 +56,79 @@ refuses a recipe that stacked with `multi_stack`.
 
 The optional `stack_qc_review` hook writes an HTML review with before/after
 hillshades. Put it in `global_hooks` after the final interpolation (see
-[Review pages](#review-pages)).
+[Review pages](#review-pages-and-standalone-raster-viz)).
+
+## How it works
+
+Stack QC was built for multibeam bathymetry (`mbdb`), where many surveys of
+mixed age and quality overlap, but it works on any module's side-stacks. For
+the selected modules it:
+
+1. **Grids each source file.** With `qc_res`, `stack_qc_grid` grids each file
+   on a finer QC grid than the DEM (for CRMs, 1/9" for a 1" DEM), so the tests
+   see the detail of the soundings.
+2. **Builds a working DEM.** All selected sources, and any `add_ref_modules`
+   references, are stacked and interpolated into one surface with the
+   `interpolation` (or `working_hooks`) settings. The working DEM only guides
+   the filter; it never enters the final DEM.
+3. **Runs removal passes.** Each pass:
+   - **Finds anomalies in the working DEM.** A cell is a candidate when it sits
+     well off the median of its neighbourhood (both the 9x9 and 25x25 cell
+     windows), or when it sits off the line between pairs of flanking cells on
+     opposite sides (the "flank" test). The limits, in metres, are in
+     [Detection limits](#detection-limits).
+   - **Removes the source measurements there,** unless they are protected:
+     independent surveys agree with the value, or a plane fitted to the nearby
+     measured cells passes within `plane_tolerance`. Real slopes and sharp
+     terrain are protected this way; a single survey's spike is not.
+   - **Rebuilds the working DEM** without the removed measurements, so the next
+     pass sees a cleaner surface and can find blunders the first one hid.
+
+   Removals accumulate: a measurement removed in one pass stays removed.
+   Passes stop at `max_passes`, or earlier with `stop_when_stable` once they
+   stop changing the surface.
+4. **Restores supported terrain** (`terrain_restoration`). Removed cells along
+   ridges and valleys are put back when the surviving measurements on both
+   sides trace the same feature and the original value fits it. Only original
+   measurements are used as support, never interpolated values.
+5. **Optionally drops redundant poor data** (`survey_exclusion`): cells of a
+   poor-quality survey where other surveys already cover the same ground.
+6. **Writes the accepted measurements** on the DEM grid as each entry's
+   `qc-side-stack`. Modules that are not filtered pass through unchanged.
+
+Results are cached (see [Caching](#caching)), so a rerun with the same inputs
+and settings reuses the decisions.
+
+### Detection limits
+
+`aggressiveness` picks a row. `threshold_scale` multiplies the three distance
+limits (9x9, 25x25, flank); flank similarity is not scaled.
+
+| `aggressiveness` | 9x9 median | 25x25 median | flank | flank similarity |
+| --- | --- | --- | --- | --- |
+| 1 (light) | 5.0 m | 8.0 m | 10.0 m | 16 m |
+| 2 (standard) | 3.5 m | 5.5 m | 7.0 m | 19 m |
+| 3 (aggressive) | 2.625 m | 4.125 m | 5.25 m | 19 m |
+
+A cell is a candidate when it is at least the 9x9 limit off the 9x9 median and
+at least the 25x25 limit off the 25x25 median, or when at least two flank pairs
+put it at least the flank limit off their line (and those flanks agree with
+each other within the flank-similarity limit) while it is at least 3/4 of the
+25x25 limit off the 25x25 median.
+
+### Depth scaling
+
+Fixed limits in metres suit shallow water, but deep-water multibeam is noisier
+in absolute terms (its error grows with depth), so a 3.5 m limit removes good
+soundings at 2,000 m. With `depth_scale_crossover` set, the three distance
+limits are multiplied, cell by cell, by `max(1, depth / crossover)`, where
+depth is the 9x9 median of the working DEM.
+
+Shallower than the crossover nothing changes. Deeper, each limit is a fixed
+fraction of the depth: (limit at that `aggressiveness`) / crossover. At the
+standard level with a 700 m crossover the 9x9 limit is 3.5 m down to 700 m,
+then 0.5% of the depth (7 m at 1,400 m, 10.5 m at 2,100 m). The
+`mrs-globato-stack-qc-crm` and `mrs-globato-stack-qc-cudem` presets use 700 m.
 
 ## Shared context across modules
 
@@ -81,10 +154,10 @@ stacking but do not influence QC. Overlapping target/reference roles are errors.
 
 Each pass evaluates every target against the same parent state, then rebuilds
 changed blocks for the next pass. References never receive rejection masks.
-All targets share the invocation's method and pass policy. Geometry5 and
-Connectivity2 detection/restoration rules remain unchanged; adding evidence can
-change their decisions and needs its own validation, apart from the
-single-module case.
+All targets share the invocation's method and pass settings (`max_passes`,
+`stop_when_stable`). The detection and restoration rules are the same as for a
+single module; adding evidence can change their decisions and needs its own
+validation, apart from the single-module case.
 
 Selectors also accept ordinary recipe-style mappings to distinguish provider
 instances: `{module: dav, args: {survey_id: reference_2024}}`. Selector arguments
@@ -116,7 +189,7 @@ Grid and working DEM:
 | `output_artifact` | `qc-side-stack` | Where the accepted DEM-grid side-stacks are recorded |
 
 `stack_qc_grid` takes `modules`, `add_ref_modules`, `res`, `qc_res` and `crs` (as `stack_qc`),
-plus `artifact` (default `stack-qc-grid`) and `cache_dir`.
+plus `artifact` (default `stack-qc-grid`), `cache_dir` and `compress` (default `true`).
 
 The working DEMs are the surfaces each pass compares source cells with. They
 are built from all selected targets and fixed references, in process: an
@@ -145,24 +218,25 @@ Filtering:
 
 | Setting | Values | Default | Purpose |
 | --- | --- | --- | --- |
-| `aggressiveness` | `1`, `2`, `3` | `2` | Strength of anomaly filtering |
-| `terrain_restoration` | `0`–`3` | `2` | Restore supported original terrain, or off at `0` |
-| `max_passes` | `1`–`10` | `4` | Maximum rejection passes |
-| `stop_when_stable` | boolean | `true` | Stop when passes stop changing |
-| `consensus` | boolean | `false` | Also reject cells that disagree with other surveys |
-| `survey_exclusion` | `off`, `near-complete`, `redundant` | `off` | Optional whole-survey exclusion |
-| `stable_changed_fraction`, `stable_dem_change_m`, `stable_consecutive_passes` | numbers | `1e-5`, `0.05`, `2` | What counts as stable |
+| `aggressiveness` | `1`, `2`, `3` | `2` | Which row of [detection limits](#detection-limits) to use: 1 light, 2 standard, 3 aggressive |
+| `terrain_restoration` | `0`–`3` | `2` | Put back removed cells on supported ridges and valleys: 0 off, 1 conservative, 2 standard, 3 stronger |
+| `max_passes` | `1`–`10` | `4` | Maximum removal passes |
+| `stop_when_stable` | boolean | `true` | Stop before `max_passes` once passes stop changing the surface |
+| `consensus` | boolean | `false` | Also remove cells where a survey disagrees with the other surveys there, even if the surface looks smooth |
+| `survey_exclusion` | `off`, `near-complete`, `redundant` | `off` | Drop a poor survey's cells where other surveys cover the same ground. `near-complete`: only for poor surveys with at least 95% of their accepted cells covered. `redundant`: for any poor survey. Never removes the only data in an area |
+| `stable_changed_fraction`, `stable_dem_change_m`, `stable_consecutive_passes` | numbers | `1e-5`, `0.05`, `2` | Stable means at most this fraction of measured cells newly removed, and the working DEM moved by at most this many metres, for this many passes in a row |
 
 Detection and restoration tuning (defaults are the original constants):
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `threshold_scale` | `1.0` | Multiply the detection thresholds (metres) |
+| `threshold_scale` | `1.0` | Multiply the three distance [detection limits](#detection-limits); above 1 removes less, below 1 more |
+| `depth_scale_crossover` | `0` (off) | Depth in metres below which the limits grow with depth (see [Depth scaling](#depth-scaling)) |
 | `median_windows` | `3/9/25` | Small/mid/large median windows, in QC cells |
 | `flank_distances` | `4/6/9/12` | Flank distances, in QC cells |
-| `plane_tolerance` | `1.75` | Metres a local plane may miss by and still protect a cell |
-| `restoration_length_scale` | `1.0` | Multiply the restoration distances |
-| `restoration_fit_scale` | `1.0` | Multiply the restoration fit tolerance |
+| `plane_tolerance` | `1.75` | Metres a plane fitted to nearby measured cells may miss a flagged cell by and still protect it |
+| `restoration_length_scale` | `1.0` | Multiply the distances restoration searches over |
+| `restoration_fit_scale` | `1.0` | Multiply how closely a restored value must fit the traced feature |
 
 Windows and flank distances are counted in grid cells, so the same values
 cover nine times the ground on a 1" grid as on a 1/9" grid. In tests, filtering
@@ -170,7 +244,9 @@ directly on a 1" grid with the default constants removed real relief; either
 filter on a finer `qc_res` or scale the thresholds up and the windows down.
 
 Execution (results do not depend on these): `workers` (processes for the
-geometry step, default 4) and `cache_dir` (default `<module cache>/stack_qc`).
+parallel steps, default 4), `cache_dir` (default `<module cache>/stack_qc`),
+`viz` (see [Review pages](#review-pages-and-standalone-raster-viz)) and
+`keep_working_surfaces` (default `false`; see [Caching](#caching)).
 
 ## Caching
 
@@ -181,7 +257,17 @@ Only changes outside the selected context can reuse decisions unchanged.
 Existing pass-state and changed-block reuse remain in place. Final DEM tiers can
 change without invalidating decisions when the working interpolation is unchanged.
 
-Explicit legacy single-module grid caches retain the original behavior. New joint
+The working DEMs (the baseline and one per pass) take most of the disk space.
+A successful run deletes them once nothing reads them, keeping the masks, the
+result record and the accepted side-stacks, so a rerun is still a cache hit.
+They are kept when `viz` is set, when a `stack_qc_review` hook is in the
+recipe (the review reads them), or with `keep_working_surfaces: true`. A failed
+or interrupted run keeps everything.
+
+Single-module QC grids (`stack_qc_grid` with one module) are cached like
+side-stacks and reused across runs. As for side-stacks, their key includes the
+source's CRS, its module hooks (such as a datum rule) and its weights, so
+changing any of these rebuilds the grid. Joint
 grids materialize current streams into private per-entry paths before exact-content
 decision-cache lookup. This avoids stale hits for different upstream transforms,
 raw source changes or weights, and prevents concurrent views from overwriting
@@ -189,7 +275,7 @@ each other's input grids. Warm joint runs can reuse QC decisions but still read,
 transform and grid the source streams. A universal immutable source-grid cache
 needs upstream payload/transform/datum fingerprints and is not enabled here.
 If current points cannot reach `stack_qc_grid`, the hook fails rather than silently
-filtering an old side-stack. See [architecture](../../stack-qc-joint-context.md)
+filtering an old side-stack. See [architecture](https://github.com/continuous-dems/globato/blob/main/docs/stack-qc-joint-context.md)
 for ownership and remaining reuse work.
 
 ## Choose the QC grid
@@ -268,7 +354,10 @@ filtering.
 ## Review pages and standalone Raster Viz
 
 Set `viz: true` on `stack_qc` to automatically publish the review after the
-recipe has built and cropped its final DEM. No extra review hook is required:
+recipe has built and cropped its final DEM. `globato build` and the standard
+recipes include a Fetchez `ensure-hook` recipe modifier that appends
+`stack_qc_review` to `global_hooks` whenever a `stack_qc` hook has `viz: true`,
+so no review hook needs to be listed:
 
 ```yaml
 - name: stack_qc
@@ -294,13 +383,24 @@ after the final interpolation and crop. Existing explicit recipes remain valid
 and do not get a second automatic review. `viz: false` (the default) adds no
 automatic review; an explicitly requested HTML review can still be used.
 
-Automatic setup uses Fetchez's generic `FetchHook.final_hooks()` contract,
-provided by [Fetchez #525](https://github.com/continuous-dems/fetchez/pull/525). It works through `globato run`,
-normal `Recipe.compile()/execute()` and the native `run_fetchez` pipeline,
-including when Stack QC is attached to a source module. Automatic reviews use
-only the receipts recorded by their requesting QC hook, avoiding stale results
-from other builds in the same Python process. They never import Raster Viz.
-Review failures are logged in `review_ERROR.txt` and do not modify the DEM.
+In your own recipe, add the same rule under `modifiers` to get the automatic
+review:
+
+```yaml
+modifiers:
+  - name: ensure-hook
+    args:
+      when: {hook: stack_qc, args: {viz: true}}
+      ensure: {name: stack_qc_review, scope: global, position: append}
+```
+
+The review reads the QC working DEMs, so `stack_qc` keeps them in its cache
+when `viz` is set or a `stack_qc_review` hook is in the recipe (see
+[Caching](#caching)). A review of a run whose working DEMs were already
+removed logs a warning and writes no pages; rerun with
+`keep_working_surfaces: true` to review it. Reviews use only the receipts
+recorded in their own build, never import Raster Viz, and log failures in
+`review_ERROR.txt` without modifying the DEM.
 
 ## Limitations
 
@@ -313,14 +413,17 @@ Decisions apply to source grid cells, not individual sonar beams. Original
 Data-module declarations may have an `id`, e.g. `id: nos_xyz` on a `nos_hydro`
 XYZ declaration and `id: nos_bag` on a BAG declaration. Select these labels in
 `modules` and `add_ref_modules`; use matching selections on `stack_qc_grid`.
-Named recipe entries require [Fetchez #526](https://github.com/continuous-dems/fetchez/pull/526). Existing provider/argument
-selectors remain valid. IDs distinguish declarations without replacing native
-processed contribution identity or scientific survey groups.
+Recipe entry IDs need Fetchez 0.13.0 or later
+([Fetchez #526](https://github.com/continuous-dems/fetchez/pull/526)). Existing
+provider/argument selectors remain valid. An ID only labels a declaration for
+selection and provenance; it does not change the cache identity of the
+processed source or its survey group.
 
 For measured entry coverage, configure the normal `provenance` hook with
-`source_artifact: qc-side-stack`, `group_by: recipe_id`, and the final grid `res`.
-It emits a bitmap and a JSON legend. With `viz: true` on `stack_qc`, an automatic final review hook publishes a schema-v1 `products.json` alongside its HTML review. The four
+`source_artifact: qc-side-stack`, `group_by: instance_id`, and the final grid
+`res`. Every module then needs an `id`. It emits a bitmap (at most 32
+instances; use `source-masks` for more) and a JSON legend. With `viz: true` on `stack_qc`, an automatic final review hook publishes a schema-v1 `products.json` alongside its HTML review. The four
 default products are before/after measured elevations, the initial QC working
 DEM, and the final combined Globato DEM. Pass diagnostics remain in
 `review.html`; publishing a catalog does not import or run Raster Viz. See
-[entry selection](../../stack-qc-entry-selection.md) for full semantics.
+[entry selection](https://github.com/continuous-dems/globato/blob/main/docs/stack-qc-entry-selection.md) for full semantics.

@@ -42,8 +42,8 @@ restoration and cleanup and receive no masks. This removes the order dependence
 of fully filtering A, then using its final state while filtering B. It also avoids
 building the same unfiltered context independently for every module.
 
-One joint invocation shares method, grid, thresholds and pass policy across its
-targets: Geometry5 uses five forced passes; Connectivity2 uses two forced passes.
+One joint invocation shares method, grid, thresholds and pass settings
+(`max_passes`, `stop_when_stable`) across its targets.
 Different per-module algorithms/pass limits in one call are not implemented.
 Sequential module-specific QC invocations are not an equivalent replacement.
 
@@ -81,7 +81,7 @@ final reduction keeps its existing order.
 | `resampling.accepted_stream` | Reuse native aggregation with no mask for references |
 | `StackCombine.run` | Propagate receipts and deterministic new-joint source ordering |
 | Optional review code | Rebuild/display the actual joint context separately from production |
-| Fetchez `core/recipe` | Existing collection barrier and ownership; optional IDs (#526) and final companions (#525) are separate framework contributions |
+| Fetchez `core/recipe` | Existing collection barrier and ownership; optional recipe entry IDs (#526, in Fetchez 0.13.0) and the `ensure-hook` modifier that adds the review |
 
 Errors fail for mixed regions/CRS, incomplete source grids, failed selected
 streams, overlapping roles and repeated filtering. A requested reference with

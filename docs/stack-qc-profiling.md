@@ -21,6 +21,10 @@ individual pass times are not directly comparable CPU costs. Engine timing begin
 after the orchestration's initial baseline construction; use working-surface events
 to see that construction as well.
 
+Working DEM paths recorded here may no longer exist: a successful run deletes
+the working DEMs unless `viz`, a `stack_qc_review` hook or
+`keep_working_surfaces` keeps them.
+
 `working_surfaces` describes only calls made during this invocation, including
 baseline hits, validated working-surface hits, unchanged-stack reuse, stacking
 counters/times, finalization and interpolation. A cached filter result has no new
