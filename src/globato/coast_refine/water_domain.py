@@ -1,9 +1,9 @@
 """Shared, conservative water-domain rasterization for coastline and channel guidance.
 
-The data source is the *published refined topology* from Coast Mask, whether
-its source was OSM or a user-supplied attribute-free water polygon. Classes are
-optional river hints, never prerequisites for water geometry. No buffering,
-growth, depth inference, or automatic polygon editing is performed.
+Classified local OSM topology and published Coast Mask topology share the
+same class rasterization. Callers choose how to handle overlapping classes;
+Coast Mask retains its strict disjointness requirement. No buffering, growth,
+depth inference, or automatic polygon editing is performed.
 """
 
 from __future__ import annotations
@@ -20,14 +20,8 @@ WATER_CLASSES = frozenset(CLASSES) - LAND_CLASSES
 RIVER_CLASSES = frozenset(("river", "estuary"))
 
 
-def topology_water_grids(path, shape, transform, crs):
-    """Read the same sealed topology for both qualifier and solver.
-
-    Fail closed when classes are missing: an unclassified local *input* belongs
-    in coast_mask(mask=..., polygon_class=water), which publishes a classed
-    refined topology. Unclassified barrier vectors must not silently become
-    land or water. CRS mismatch is also a hard error.
-    """
+def topology_class_grids(path, shape, transform, crs, *class_groups):
+    """Rasterize explicit class groups; neither resolve overlap nor infer water."""
     g = pyogrio.read_dataframe(path)
     if (
         g.crs is None
@@ -70,9 +64,20 @@ def topology_water_grids(path, shape, transform, crs):
             else np.zeros(shape, bool)
         )
 
-    water = grid(WATER_CLASSES)
-    land = grid(LAND_CLASSES)
-    explicit = grid(RIVER_CLASSES)
+    return tuple(grid(classes) for classes in class_groups)
+
+
+def topology_water_grids(path, shape, transform, crs):
+    """Read the same sealed topology for both qualifier and solver.
+
+    Fail closed when classes are missing: an unclassified local *input* belongs
+    in coast_mask(mask=..., polygon_class=water), which publishes a classed
+    refined topology. Unclassified barrier vectors must not silently become
+    land or water. CRS mismatch is also a hard error.
+    """
+    water, land, explicit = topology_class_grids(
+        path, shape, transform, crs, WATER_CLASSES, LAND_CLASSES, RIVER_CLASSES
+    )
     if np.any(water & land):
         raise ValueError("Overlapping water and land topology on interpolation grid")
     return water, land, explicit

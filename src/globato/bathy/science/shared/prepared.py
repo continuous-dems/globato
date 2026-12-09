@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 import json
 import logging
+import math
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,7 @@ from globato.bathy.science.shared.spatial import aoi_contains
 
 PREPARED_EXECUTION_VERSION = "1"
 NHD_NETWORK_PREPARATION_VERSION = "2"
+RIVER_DOMAIN_PREPARATION_VERSION = "1"
 
 # Earlier prepared requests copied these settings from the acquisition workflow.
 _LEGACY_ACQUISITION_KEYS = {
@@ -92,43 +93,24 @@ def _river(config: dict, *, root: Path, output: Path, cache: Path):
         RiverProviderNotApplicableError,
     )
 
-    request = RiverRunRequest(
-        export_aoi=str(config["aoi"]),
-        run_id="prepared-river",
-        cache_root=cache,
-        derived_cache_root=output / "scratch",
-        canonical_seed_aoi=config.get("seed_aoi"),
-        working_srs=str(config["working_crs"]),
-        working_vcrs_epsg=int(config.get("vertical_epsg", 5703)),
-        output_root=output,
-        river=RiverConfig(
-            **{
-                key: value
-                for key, value in config.get("river", {}).items()
-                if key not in _LEGACY_ACQUISITION_KEYS
-            }
-        ),
-        measured_values=_file(config["measured_values"], root),
-        measured_mask=_file(config["protected_mask"], root)
-        if config.get("protected_mask")
-        else None,
-        river_guidance_mask=_file(config["river_domain_mask"], root),
-        estuary_transition_mask=_file(config["estuary_transition_mask"], root)
-        if config.get("estuary_transition_mask")
-        else None,
-        source_permission_mask=_file(config["permission_mask"], root),
-        exclude_measured_from_source=config.get("exclude_measured_from_source", True),
-        source_connected_water_mask=_file(config["connected_water_mask"], root)
-        if config.get("connected_water_mask")
-        else None,
+    river = RiverConfig(
+        **{
+            key: value
+            for key, value in config.get("river", {}).items()
+            if key not in _LEGACY_ACQUISITION_KEYS
+        }
     )
+    scratch = output / "scratch"
     try:
         domain = prepare_canonical_source_domain(
-            request,
+            derived_cache_root=scratch,
+            cache_root=cache,
+            canonical_seed_aoi=config.get("seed_aoi"),
+            active_raster_halo_km=river.active_raster_halo_km,
             source_domain_aoi=str(config["source_aoi"]),
             export_aoi=str(config["aoi"]),
             explicit_raster_solve_aoi=config.get("solve_domain"),
-            projected_crs=request.working_srs,
+            projected_crs=str(config["working_crs"]),
             target_resolution_m=float(config["resolution_m"]),
             network_gpkg=_river_network(config, root=root, output=output),
             logger=log,
@@ -139,10 +121,55 @@ def _river(config: dict, *, root: Path, output: Path, cache: Path):
             "reason": exc.reason_code,
             "detail": str(exc),
         }
-    result = execute_river_application(
-        request=replace(request, canonical_source_domain=domain), log=log
+
+    if config.get("osm_topology"):
+        from globato.bathy.science.river.science.source_preparation.domain_masks import (
+            build_river_domain_masks,
+        )
+
+        masks = build_river_domain_masks(
+            domain,
+            source_aoi=str(config["source_aoi"]),
+            topology=_file(config["osm_topology"], root),
+            osm_resolution=float(config["osm_resolution"]),
+            osm_margin_cells=config["osm_margin_cells"],
+            output=output / "domain",
+        )
+        masks["permission_mask"] = masks["river_domain_mask"]
+    else:
+        masks = {
+            key: _file(config[key], root)
+            for key in (
+                "river_domain_mask",
+                "permission_mask",
+                "estuary_transition_mask",
+                "connected_water_mask",
+            )
+            if config.get(key)
+        }
+
+    request = RiverRunRequest(
+        export_aoi=domain.export_aoi,
+        run_id="prepared-river",
+        cache_root=cache,
+        derived_cache_root=scratch,
+        canonical_seed_aoi=config.get("seed_aoi"),
+        working_srs=domain.projected_crs,
+        working_vcrs_epsg=int(config.get("vertical_epsg", 5703)),
+        output_root=output,
+        river=river,
+        measured_values=_file(config["measured_values"], root),
+        measured_mask=_file(config["protected_mask"], root)
+        if config.get("protected_mask")
+        else None,
+        river_guidance_mask=masks["river_domain_mask"],
+        estuary_transition_mask=masks.get("estuary_transition_mask"),
+        source_permission_mask=masks["permission_mask"],
+        exclude_measured_from_source=config.get("exclude_measured_from_source", True),
+        source_connected_water_mask=masks.get("connected_water_mask"),
+        canonical_source_domain=domain,
     )
-    return result
+    return execute_river_application(request=request, log=log)
 
 
 def run_prepared(
@@ -163,6 +190,7 @@ def run_prepared(
         "network",
         "nhd_flowlines",
         "nhd_areas",
+        "osm_topology",
         "estuary_transition_mask",
         "connected_water_mask",
     }
@@ -179,6 +207,8 @@ def run_prepared(
         "resolution_m",
         "nhd_aoi",
         "nhd_snap_m",
+        "osm_resolution",
+        "osm_margin_cells",
         "exclude_measured_from_source",
     }
     if unknown := config.keys() - allowed:
@@ -194,8 +224,44 @@ def run_prepared(
             )
         if not aoi_contains(config["nhd_aoi"], config["source_aoi"]):
             raise ValueError("nhd_aoi must contain source_aoi")
-    if not config.get("river_domain_mask") or not config.get("permission_mask"):
-        raise ValueError("Provide river_domain_mask and permission_mask")
+    domain_inputs = {
+        "river_domain_mask",
+        "permission_mask",
+        "connected_water_mask",
+        "estuary_transition_mask",
+    }
+    if config.get("osm_topology"):
+        if domain_inputs & config.keys():
+            raise ValueError(
+                "Choose either prepared domain masks or a local OSM topology"
+            )
+        if not {"osm_resolution", "osm_margin_cells"} <= config.keys():
+            raise ValueError(
+                "osm_topology requires osm_resolution and osm_margin_cells"
+            )
+        resolution = float(config["osm_resolution"])
+        margin = config["osm_margin_cells"]
+        if not math.isfinite(resolution) or resolution <= 0:
+            raise ValueError(
+                "osm_resolution must be a positive finite degree increment"
+            )
+        if type(margin) is not int or margin < 0:
+            raise ValueError("osm_margin_cells must be a nonnegative integer")
+    else:
+        if {"osm_resolution", "osm_margin_cells"} & config.keys():
+            raise ValueError("OSM grid settings require osm_topology")
+        if not config.get("river_domain_mask") or not config.get("permission_mask"):
+            raise ValueError(
+                "Provide river_domain_mask and permission_mask or osm_topology"
+            )
+
+    domain_files: dict[str, str] = {}
+    if config.get("osm_topology"):
+        from globato.bathy.science.river.science.source_preparation.domain_masks import (
+            DOMAIN_MASK_FILES,
+        )
+
+        domain_files = DOMAIN_MASK_FILES
     root = inputs_file.parent
     output = Path(out_dir).expanduser().resolve()
     cache = Path(cache_root).expanduser().resolve()
@@ -204,7 +270,7 @@ def run_prepared(
         for key in sorted(path_keys)
         if config.get(key)
     }
-    for key in ("nhd_flowlines", "nhd_areas"):
+    for key in ("nhd_flowlines", "nhd_areas", "osm_topology"):
         if key in inputs and Path(inputs[key]["path"]).suffix.lower() != ".geojson":
             raise ValueError(f"{key} must be a local GeoJSON file")
     measured_path = inputs["measured_values"]["path"]
@@ -245,6 +311,10 @@ def run_prepared(
     }
     if config.get("nhd_flowlines"):
         algorithm_versions["nhd_network_preparation"] = NHD_NETWORK_PREPARATION_VERSION
+    if config.get("osm_topology"):
+        algorithm_versions["river_domain_preparation"] = (
+            RIVER_DOMAIN_PREPARATION_VERSION
+        )
     run_identity = identity.canonical_fingerprint(
         {
             "schema": "BathyPreparedRun/v1",
@@ -286,6 +356,14 @@ def run_prepared(
                 and "network" not in receipts
             ):
                 raise ValueError("Completed local River run is missing network receipt")
+            if (
+                config.get("osm_topology")
+                and (saved["status"] == "ready" or (output / "domain").exists())
+                and not set(domain_files).issubset(receipts)
+            ):
+                raise ValueError(
+                    "Completed automatic River run is missing domain receipts"
+                )
             for name, item in receipts.items():
                 if not file_input_record_matches(item, allow_added_statistics=True):
                     raise ValueError(f"prepared_resume_output_changed:{name}")
@@ -342,6 +420,11 @@ def run_prepared(
             network_output = output / "network.gpkg"
             if "nhd_flowlines" in inputs and network_output.is_file():
                 report["output_receipts"]["network"] = file_input_record(network_output)
+            if "osm_topology" in inputs and (output / "domain").exists():
+                for key, filename in domain_files.items():
+                    report["output_receipts"][key] = file_input_record(
+                        output / "domain" / filename
+                    )
             write_json(prior, report)
             return report
         except Exception as exc:

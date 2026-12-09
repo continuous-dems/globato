@@ -476,3 +476,223 @@ def test_local_nhd_not_applicable_resume(tmp_path):
     assert "network" not in report["output_receipts"]
     assert not (options["out_dir"] / "network.gpkg").exists()
     assert run_prepared(**options, resume=True) == report
+
+
+def _sample_binary_mask(path, target):
+    """Check standard nearest-neighbor alignment against cell-center geometry.
+
+    GDAL uses an approximate transformer (0.125 source pixels by default).
+    At a source pixel edge, either adjacent classification can be legitimate.
+    Compare every aligned value with the classifications reachable within that
+    tolerance, rather than requiring exact coordinate transforms at edges.
+    """
+    from pyproj import Transformer
+    from rasterio.warp import Resampling, reproject
+
+    with rasterio.open(path) as source:
+        values = source.read(1)
+        assert np.isin(values, [0, 1]).all()
+        rows, cols = np.indices(target.shape, dtype=float)
+        x, y = target.transform * (cols + 0.5, rows + 0.5)
+        x, y = Transformer.from_crs(target.crs, source.crs, always_xy=True).transform(
+            x, y
+        )
+        col, row = ~source.transform * (x, y)
+
+        def sample(c, r):
+            valid = (c >= 0) & (c < source.width) & (r >= 0) & (r < source.height)
+            result = np.zeros(target.shape, dtype=bool)
+            result[valid] = values[r[valid].astype(int), c[valid].astype(int)] == 1
+            return result
+
+        exact = sample(col, row)
+        if source.crs == target.crs:
+            return exact
+
+        # Use an array, not a dataset band: explicit zeros remain dry cells.
+        aligned = np.zeros(target.shape, dtype="uint8")
+        reproject(
+            values,
+            aligned,
+            src_transform=source.transform,
+            src_crs=source.crs,
+            dst_transform=target.transform,
+            dst_crs=target.crs,
+            resampling=Resampling.nearest,
+        )
+        assert np.isin(aligned, [0, 1]).all()
+        wet = aligned == 1
+        # An approximate sample may only disagree if a reachable neighboring
+        # source pixel has the opposite class. Outside-source samples are dry.
+        possible_wet = exact.copy()
+        possible_dry = ~exact
+        tolerance = 0.125 + 1e-8  # GDAL default plus floating-point roundoff
+        for dx in (-tolerance, tolerance):
+            for dy in (-tolerance, tolerance):
+                neighbor = sample(col + dx, row + dy)
+                possible_wet |= neighbor
+                possible_dry |= ~neighbor
+        assert not np.any(wet & ~possible_wet)
+        assert not np.any(~wet & ~possible_dry)
+        return wet
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_binary_water_alignment(tmp_path, mixed, monkeypatch):
+    """Explicit zero is not NoData; outside the source is not water."""
+    from globato.bathy.science.shared.coastal_domain import read_water_domain
+    from rasterio.transform import from_origin
+
+    values = np.zeros((4, 4), dtype="uint8")
+    if mixed:
+        values[1:3, 1:3] = 1
+    source = tmp_path / "binary.tif"
+    with rasterio.open(
+        source,
+        "w",
+        driver="GTiff",
+        width=4,
+        height=4,
+        count=1,
+        dtype="uint8",
+        crs="EPSG:4326",
+        transform=from_origin(0, 0.04, 0.01, 0.01),
+    ) as ds:
+        ds.write(values, 1)
+    # At the equator these projected centers map to the original cells,
+    # with one additional column outside the source on each side.
+    step = 1113.1949079327358
+    expected = np.zeros((4, 6), dtype=bool)
+    expected[:, 1:5] = values == 1
+    target = tmp_path / "target.tif"
+    with rasterio.open(
+        target,
+        "w",
+        driver="GTiff",
+        width=6,
+        height=4,
+        count=1,
+        dtype="uint8",
+        crs="EPSG:3857",
+        transform=from_origin(-step, 4 * step, step, step),
+    ) as ds:
+        ds.write(np.ones((4, 6), dtype="uint8"), 1)
+    with rasterio.open(target) as ds:
+        np.testing.assert_array_equal(_sample_binary_mask(source, ds), expected)
+        np.testing.assert_array_equal(read_water_domain(source, ds), expected)
+        # A spurious interior wet cell cannot be excused as edge uncertainty.
+        from rasterio import warp
+
+        def wrong_warp(src, destination, **kwargs):
+            destination[:] = expected
+            destination[0, 2] = 1
+
+        with monkeypatch.context() as context:
+            context.setattr(warp, "reproject", wrong_warp)
+            with pytest.raises(AssertionError):
+                _sample_binary_mask(source, ds)
+
+
+@pytest.mark.parametrize(
+    "coastal,local_nhd", [(False, False), (True, False), (False, True)]
+)
+def test_automatic_domain_and_resume(tmp_path, coastal, local_nhd):
+    from globato.bathy.science.shared.prepared import run_prepared
+
+    inputs = _write_reach_inputs(tmp_path)
+    config = json.loads(inputs.read_text())
+    network = tmp_path / config["network"]
+    channel = gpd.read_file(network, layer="nhdarea_clip")
+    if local_nhd:
+        gpd.read_file(network, layer="graph_edges")[
+            ["from_node", "to_node", "stream_order", "geometry"]
+        ].to_file(tmp_path / "flowlines.geojson")
+        channel.to_file(tmp_path / "areas.geojson")
+        del config["network"]
+        config.update(
+            nhd_flowlines="flowlines.geojson",
+            nhd_areas="areas.geojson",
+            nhd_aoi=config["source_aoi"],
+        )
+    channel["class"] = "river"
+    if coastal:
+        # A narrow river ending at ocean water, with no sustained widening.
+        # The final 100 m of the NHD channel overlaps explicit marine water.
+        west, south, east, north = channel.total_bounds
+        ocean = gpd.GeoDataFrame(
+            {"class": ["ocean"]},
+            geometry=[box(east - 100, south, east + 50, north)],
+            crs=channel.crs,
+        )
+        import pandas as pd
+
+        channel = gpd.GeoDataFrame(
+            pd.concat([channel, ocean], ignore_index=True), crs=channel.crs
+        )
+    channel = channel.to_crs(4326 if coastal else 4269)
+    channel.to_file(tmp_path / "osm.geojson")
+    config.update(
+        osm_topology="osm.geojson", osm_resolution=0.00005, osm_margin_cells=2
+    )
+    options = dict(
+        inputs_file=inputs, out_dir=tmp_path / "auto", cache_root=tmp_path / "cache"
+    )
+    inputs.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="Choose either prepared domain masks"):
+        run_prepared(**options)
+    for key in ("river_domain_mask", "permission_mask", "connected_water_mask"):
+        del config[key]
+    inputs.write_text(json.dumps(config))
+    result = CliRunner().invoke(
+        cli,
+        [
+            "river-source",
+            str(inputs),
+            "--out-dir",
+            str(options["out_dir"]),
+            "--cache-root",
+            str(options["cache_root"]),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    report = json.loads((options["out_dir"] / "prepared_run.json").read_text())
+    assert report["status"] == "ready"
+    receipts = report["output_receipts"]
+    for key in ("estuary_clip_mask", "estuary_transition_mask"):
+        with rasterio.open(receipts[key]["path"]) as ds:
+            assert not ds.read(1).any()
+    with rasterio.open(receipts["marine_water_mask"]["path"]) as ds:
+        assert bool(ds.read(1).any()) == coastal
+    with rasterio.open(receipts["river_domain_mask"]["path"]) as domain_ds:
+        eligible = domain_ds.read(1) == 1
+        connected = _sample_binary_mask(
+            receipts["connected_water_mask"]["path"], domain_ds
+        )
+        assert not np.any(eligible & ~connected)
+        marine = _sample_binary_mask(receipts["marine_water_mask"]["path"], domain_ds)
+        assert bool(marine.any()) == coastal
+        assert not np.any(eligible & marine)
+    with rasterio.open(receipts["support"]["path"]) as support:
+        published = support.read(1) == 1
+        assert published.any()
+        domain = _sample_binary_mask(receipts["river_domain_mask"]["path"], support)
+        connected = _sample_binary_mask(
+            receipts["connected_water_mask"]["path"], support
+        )
+        marine = _sample_binary_mask(receipts["marine_water_mask"]["path"], support)
+        assert bool(marine.any()) == coastal
+        assert not np.any(published & ~domain)
+        assert not np.any(published & ~connected)
+        assert not np.any(published & marine)
+    assert run_prepared(**options, resume=True) == report
+    receipt_path = options["out_dir"] / "prepared_run.json"
+    missing = {
+        key: value for key, value in receipts.items() if key != "marine_water_mask"
+    }
+    receipt_path.write_text(json.dumps({**report, "output_receipts": missing}))
+    with pytest.raises(ValueError, match="missing domain receipts"):
+        run_prepared(**options, resume=True)
+    receipt_path.write_text(json.dumps(report))
+    (options["out_dir"] / "domain" / "marine_water.tif").unlink()
+    with pytest.raises(FileNotFoundError, match="publication_input_missing"):
+        run_prepared(**options, resume=True)
