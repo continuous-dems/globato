@@ -39,7 +39,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_INTERPOLATION = dict(
     steps=3,
     resolutions="1s/3s/9s/15s",
-    weights=[0.6, 0.4, 0.2],
+    # Every measured cell anchors every working tier (see the user guide).
+    weights=[0, 0, 0, 0],
     algos="raster_fill/raster_fill/raster_fill/interp_gmt:tension=1",
     blend_dists="32/16/8/4",
     barrier="osm",

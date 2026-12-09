@@ -41,7 +41,7 @@ global_hooks:
       interpolation:
         steps: 3
         resolutions: 1s/3s/9s/15s
-        weights: [0.6, 0.4, 0.2]
+        weights: [0, 0, 0, 0]
         algos: raster_fill/raster_fill/raster_fill/interp_gmt:tension=1
         blend_dists: 32/16/8/4
         barrier: osm
@@ -209,10 +209,16 @@ see the same surface. Give `working_hooks` or `interpolation`, not both:
     qc_res: 1/9s
     working_hooks:
       - name: ms_binary_cudem
-        args: {steps: 3, resolutions: 1s/3s/9s/15s, weights: [0.6, 0.4, 0.2]}
+        args: {steps: 3, resolutions: 1s/3s/9s/15s, weights: [0, 0, 0, 0]}
       - name: raster_fill
         args: {max_dist: 30}
 ```
+
+Use a weight of 0 for every working-DEM tier (one per tier), as the
+`mrs-globato-stack-qc-*` presets do. Every measured cell then anchors every
+tier. With nonzero tier weights the stack weights decide which cells anchor
+the finer tiers, and low-weight blunders in deep water can survive filtering.
+The final DEM's own tier weights are separate and unaffected.
 
 Filtering:
 

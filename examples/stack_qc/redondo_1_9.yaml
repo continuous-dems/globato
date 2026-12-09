@@ -35,7 +35,7 @@ modules:
       interpolation:
         steps: 5
         resolutions: .111111111111s/.333333333333s/1s/3s/9s/15s
-        weights: 2/1/.5/.25/.1
+        weights: 0/0/0/0/0/0
         blend_dists: 64/32/16/8/4/2
         algos: raster_fill/raster_fill/raster_fill/raster_fill/raster_fill/interp_gmt:tension=.95
         previous_tier_resampling: cubic_spline

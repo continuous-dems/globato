@@ -44,7 +44,11 @@ hooks:
       interpolation:
         steps: 5
         resolutions: .1111111s/.3333333s/1s/3s/9s/15s
-        weights: [2.0, 1.0, 0.5, 0.25, 0.1]
+        # Every measured cell anchors every working-DEM tier. With nonzero
+        # tier weights the stack weights decide which cells anchor the finer
+        # tiers (multi_stack reader profile, #314), so low-weight deep-water
+        # blunders survive filtering. One weight per tier.
+        weights: [0, 0, 0, 0, 0, 0]
         algos: raster_fill/raster_fill/raster_fill/raster_fill/raster_fill/interp_gmt:tension=.95
         blend_dists: 64/32/16/8/4/2
         barrier: osm
