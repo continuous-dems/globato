@@ -1,9 +1,9 @@
 # Prepared River bathymetry
 
 Use `globato river-source` to estimate riverbed elevations from an existing
-measured raster, a prepared hydrographic network, and prepared masks. The
-command runs offline and publishes a modeled source for use in a separate DEM
-recipe. Prepare the network, masks, and vertical datum before running it.
+measured raster, local NHD layers or a prepared hydrographic network, and
+prepared masks. The command runs offline and publishes a modeled source for
+use in a separate DEM recipe. Prepare the masks and vertical datum first.
 
 ```bash
 globato river-source river_inputs.json --out-dir river_run --cache-root ./cache
@@ -21,7 +21,7 @@ The request is a JSON object with `"schema": "BathyPreparedInputs/v1"` and
 | --- | --- |
 | `measured_values` | Georeferenced measured bed and bank elevations in metres with explicit vertical-reference metadata. Use a finalized measured MultiStack or a prepared elevation raster with an optional second band named `model_weight`. |
 | `protected_mask` | Measured support mask. A value of 1 makes a valid measured cell eligible as a model control. Required for a prepared elevation raster and optional for a finalized MultiStack. |
-| `network` | Prepared GeoPackage with `graph_edges`, `nhdarea_clip`, and `nhdarea_aoi` layers. Edges carry the directed River topology and the `nhdarea_supported` flag. |
+| `network` | Prepared River GeoPackage. Omit it when supplying local NHD inputs (see below). |
 | `river_domain_mask`, `permission_mask` | River solve domain and permitted publication area. A value of 1 allows use. |
 | `aoi`, `source_aoi` | Export and prepared source bounds in west/east/south/north order, in geographic degrees separated by slashes. |
 | `working_crs`, `resolution_m`, `vertical_epsg` | Projected metre grid, positive resolution in metres, and matching vertical datum. The default datum is NAVD88 (5703). |
@@ -65,6 +65,83 @@ weights travel with the measured stack. The publication option
 fitting. The measured input is read-only. Set the modeled
 source contribution weight independently in the DEM recipe.
 
+## Prepare a network from local NHD data
+
+The command accepts either an existing `network` GeoPackage or local NHD
+flowlines and areas. To use local data, replace `network` with the following
+fields in your existing request. The measured input and both required domain
+masks are still supplied as described above. This is a request fragment, not
+a complete request.
+
+```json
+{
+  "nhd_flowlines": "flowlines.geojson",
+  "nhd_areas": "areas.geojson",
+  "nhd_aoi": "-71.164484177/-70.745515823/42.7120337765/42.8779662235"
+}
+```
+
+| Field | Requirement |
+| --- | --- |
+| `nhd_flowlines` | Local GeoJSON containing directed NHD reaches. Supply complete reaches with their original endpoint IDs, not pre-clipped pieces carrying unchanged IDs. |
+| `nhd_areas` | Local GeoJSON containing NHD area polygons with an `FType` field. |
+| `nhd_aoi` | Geographic west/east/south/north bounds enclosing `source_aoi`. |
+| `nhd_snap_m` | Optional positive endpoint-bin size in metres (default 30). Used only to resolve missing source node IDs; it is not a search radius. |
+
+Both files must have a CRS (GeoJSON defaults to WGS84). Common NHD field
+names, including `FromNode`, `ToNode`, and `NHDPlusID`, are normalized to the
+internal names. The prepared network uses the UTM zone and hemisphere of
+the NHD AOI centre; Fetchez supplies the shared geometry and projection
+utilities.
+
+### What network preparation does
+
+1. Clip reaches and area polygons to the network AOI. Select Stream/River
+   polygons (NHD FType 460) for channel support using the existing NHDArea
+   association rule. Other reaches may remain as topology-only connections.
+2. Preserve source node IDs at intact endpoints. If an ID is missing, use
+   the unique known ID in the same projected endpoint bin, or assign a
+   geometric ID when no known ID is present. Distinct known IDs are never
+   merged. Each cut endpoint receives a separate boundary ID.
+3. Identify connected systems and select an outlet for each. Compute
+   shortest network distances to the outlet and use them to orient reaches.
+   Prefer explicit NHD terminal flags when choosing outlets; a fallback
+   outlet is inferred rather than measured.
+4. Annotate branch order, junctions and connected longitudinal profile
+   segments for the existing River solver.
+
+Ambiguous endpoint matches, self-intersecting reaches and multipart lines
+that cannot be merged without reversing their parts are rejected. No
+hydrographic network repair is attempted. If no supported channel is
+available, the request can return `not_applicable` instead.
+
+### Inspect the generated network
+
+When local preparation generates a network, River writes `network.gpkg` in
+the run directory. Its three layers use the same projected CRS.
+
+| Layer | Contents |
+| --- | --- |
+| `graph_edges` | Directed flowlines, including topology-only links. `nhdarea_supported` identifies reaches traversing supported channel polygons. |
+| `nhdarea_clip` | Stream/River polygons used to determine channel support. |
+| `nhdarea_aoi` | All retained area polygons for geographic context. |
+
+In `graph_edges`, `from_node` and `to_node` identify geometry endpoints;
+`upstream_node_id` and `downstream_node_id` identify inferred flow direction.
+`distance_to_outlet_*_m` decreases downstream, while
+`station_downstream_*_m` increases downstream within each component. The
+`*_from_m` and `*_to_m` suffixes refer to geometry endpoints. Direction
+validity and trust flags distinguish usable outlet-based orientation from
+orientation confirmed by both source node IDs. `profile_group_id` and
+`parent_profile_group_id` identify the chains and downstream connections
+used in profile fitting. `reach_id`, `source_levelpath_id` and the source-node
+presence flags retain source identity and provenance.
+
+The existing solver selects the canonical modeling network from these
+layers, then uses the measured raster and prepared masks. Network
+preparation does not download data, prepare OSM or estuary masks, estimate
+riverbed elevations, or integrate them into a DEM.
+
 ## Scientific stages
 
 1. **Select reaches and align the measurements.** Select the connected
@@ -92,6 +169,7 @@ source contribution weight independently in the DEM recipe.
 | `sources/river/river_support_*.tif` | Binary mask on the same grid. A value of 1 marks a published bed elevation. |
 | `sources/river/river_source.json` | Modeled-source role, grid, vertical datum, supported cell count, raster filenames and checksums, and model provenance. |
 | `prepared_run.json` | Input and output receipts, result status, stage summaries, and paths to diagnostics. |
+| `network.gpkg` | Generated only for the local NHD input route; inspect its three layers in a GIS. |
 
 Use the existing `local_fs`, raster reader, and `side_stack` tools to load the
 modeled elevation in a DEM recipe. Align it to the receiving grid and datum
@@ -104,11 +182,14 @@ Start with an empty output directory. With a fresh output directory, River can
 reuse compatible intermediate scientific products from `--cache-root` and
 export again. With the same output directory, `--resume` verifies the input
 identity, model and domain versions, and the elevation, support, and source
-record receipts before reusing a successful publication. Use a fresh output
+record receipts (including the generated network for local NHD inputs) before
+reusing a successful publication. Use a fresh output
 directory when the inputs or versions change or an output receipt is missing.
 A request with no applicable River support exits successfully with
-`not_applicable` in the run report. Invalid inputs and execution errors exit
-with a nonzero status.
+`not_applicable` in the run report. If a local network was generated before
+this outcome, its receipt is still recorded and checked on resume. If
+preparation found no usable network, no network output is required.
+Invalid inputs and execution errors exit with a nonzero status.
 
 ## Changing the River model
 

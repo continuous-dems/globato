@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 
 def _parse_aoi_core(aoi: Optional[str]) -> Optional[Tuple[float, float, float, float]]:
@@ -81,6 +81,18 @@ def aoi_contains(
         and container_s <= reference_s + tol
         and container_n >= reference_n - tol
     )
+
+
+def aoi_geometry(aoi: str, crs: Any, *, src_crs: str = "EPSG:4326"):
+    """Transform the geographic AOI polygon, not its projected envelope.
+
+    Callers specify the geographic datum of the bounds explicitly when it
+    differs from WGS84.
+    """
+    from fetchez.spatial import Region, normalize_geometry
+
+    region = Region(*require_aoi_wesn(aoi), srs=src_crs)
+    return normalize_geometry(region, dst_crs=crs)
 
 
 def project_aoi_bounds(

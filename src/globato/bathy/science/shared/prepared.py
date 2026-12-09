@@ -11,6 +11,7 @@ from typing import Any
 import rasterio
 
 from filelock import FileLock, Timeout
+from fetchez.utils import atomic_output
 from globato.viz.raster_viz.catalog import ProductCatalog
 from globato.bathy.science.river.science.source_preparation.authoritative_support import (
     is_finalized_multistack,
@@ -24,8 +25,10 @@ from globato.bathy.science.shared import identity
 from globato.bathy.science.shared.raster.vertical_reference import (
     read_raster_vertical_reference,
 )
+from globato.bathy.science.shared.spatial import aoi_contains
 
 PREPARED_EXECUTION_VERSION = "1"
+NHD_NETWORK_PREPARATION_VERSION = "2"
 
 # Earlier prepared requests copied these settings from the acquisition workflow.
 _LEGACY_ACQUISITION_KEYS = {
@@ -50,6 +53,32 @@ def _file(value, root: Path) -> Path:
     if not path.is_file():
         raise FileNotFoundError(f"prepared_input_missing:{path}")
     return path
+
+
+def _river_network(config: dict, *, root: Path, output: Path) -> Path:
+    """Resolve the supplied network or prepare it once inside the run directory."""
+    if config.get("network"):
+        return _file(config["network"], root)
+
+    import geopandas as gpd
+
+    from globato.bathy.science.river.science.source_preparation.river_network import (
+        nhd_network_layers,
+    )
+
+    layers = nhd_network_layers(
+        raw_flowlines=gpd.read_file(_file(config["nhd_flowlines"], root)),
+        raw_areas=gpd.read_file(_file(config["nhd_areas"], root)),
+        network_aoi=config["nhd_aoi"],
+        snap_m=float(config.get("nhd_snap_m", 30.0)),
+    )
+    destination = output / "network.gpkg"
+    with atomic_output(destination) as path:
+        # Let the GeoPackage driver create the database, not open an empty file.
+        path.unlink()
+        for name, frame in layers:
+            frame.to_file(path, layer=name, driver="GPKG")
+    return destination
 
 
 def _river(config: dict, *, root: Path, output: Path, cache: Path):
@@ -101,7 +130,7 @@ def _river(config: dict, *, root: Path, output: Path, cache: Path):
             explicit_raster_solve_aoi=config.get("solve_domain"),
             projected_crs=request.working_srs,
             target_resolution_m=float(config["resolution_m"]),
-            network_gpkg=_file(config["network"], root),
+            network_gpkg=_river_network(config, root=root, output=output),
             logger=log,
         )
     except RiverProviderNotApplicableError as exc:
@@ -132,6 +161,8 @@ def run_prepared(
         "permission_mask",
         "river_domain_mask",
         "network",
+        "nhd_flowlines",
+        "nhd_areas",
         "estuary_transition_mask",
         "connected_water_mask",
     }
@@ -146,10 +177,25 @@ def run_prepared(
         "vertical_epsg",
         "river",
         "resolution_m",
+        "nhd_aoi",
+        "nhd_snap_m",
         "exclude_measured_from_source",
     }
     if unknown := config.keys() - allowed:
         raise ValueError("Unknown prepared River fields: " + ", ".join(sorted(unknown)))
+    nhd_keys = {"nhd_flowlines", "nhd_areas", "nhd_aoi"}
+    if config.get("network"):
+        if (nhd_keys | {"nhd_snap_m"}) & config.keys():
+            raise ValueError("Choose either a prepared network or local NHD inputs")
+    else:
+        if not all(config.get(key) for key in nhd_keys):
+            raise ValueError(
+                "Provide network or all of nhd_flowlines, nhd_areas, and nhd_aoi"
+            )
+        if not aoi_contains(config["nhd_aoi"], config["source_aoi"]):
+            raise ValueError("nhd_aoi must contain source_aoi")
+    if not config.get("river_domain_mask") or not config.get("permission_mask"):
+        raise ValueError("Provide river_domain_mask and permission_mask")
     root = inputs_file.parent
     output = Path(out_dir).expanduser().resolve()
     cache = Path(cache_root).expanduser().resolve()
@@ -158,6 +204,9 @@ def run_prepared(
         for key in sorted(path_keys)
         if config.get(key)
     }
+    for key in ("nhd_flowlines", "nhd_areas"):
+        if key in inputs and Path(inputs[key]["path"]).suffix.lower() != ".geojson":
+            raise ValueError(f"{key} must be a local GeoJSON file")
     measured_path = inputs["measured_values"]["path"]
     with rasterio.open(measured_path) as measured:
         if measured.tags().get("GLOBATO_DATATYPE") == "FUSION_STATE":
@@ -194,6 +243,8 @@ def run_prepared(
         "canonical_domain": identity.RIVER_CANONICAL_DOMAIN.token,
         "scientific_products": identity.RIVER_SCIENTIFIC_PRODUCTS.token,
     }
+    if config.get("nhd_flowlines"):
+        algorithm_versions["nhd_network_preparation"] = NHD_NETWORK_PREPARATION_VERSION
     run_identity = identity.canonical_fingerprint(
         {
             "schema": "BathyPreparedRun/v1",
@@ -229,6 +280,12 @@ def run_prepared(
                 raise ValueError(
                     "Completed River run is missing output receipts; use a new output directory"
                 )
+            if (
+                config.get("nhd_flowlines")
+                and (saved["status"] == "ready" or (output / "network.gpkg").exists())
+                and "network" not in receipts
+            ):
+                raise ValueError("Completed local River run is missing network receipt")
             for name, item in receipts.items():
                 if not file_input_record_matches(item, allow_added_statistics=True):
                     raise ValueError(f"prepared_resume_output_changed:{name}")
@@ -236,7 +293,7 @@ def run_prepared(
             return saved
         if any(path != lock_path for path in output.iterdir()):
             raise ValueError("prepared_execution_requires_empty_output_or_--resume")
-        report = {
+        report: dict[str, Any] = {
             "schema": "BathyPreparedRun/v1",
             "provider": config["provider"],
             "identity": run_identity,
@@ -282,6 +339,9 @@ def run_prepared(
                 if product
                 else {},
             )
+            network_output = output / "network.gpkg"
+            if "nhd_flowlines" in inputs and network_output.is_file():
+                report["output_receipts"]["network"] = file_input_record(network_output)
             write_json(prior, report)
             return report
         except Exception as exc:
