@@ -554,6 +554,7 @@ class StackQCGrid(FetchHook):
             sidestack_cache_key,
             sidestack_path,
             sidestack_provenance,
+            source_processing_identity,
             validate_sidestack,
         )
         from globato.hooks.transforms.point_pixels import Point2PixelStream
@@ -580,7 +581,11 @@ class StackQCGrid(FetchHook):
             cache_dir = self.cache_dir or getattr(
                 mod, "_outdir", getattr(mod, "outdir", None)
             )
-            digest = sidestack_cache_key(entry, grid)
+            # As side_stack: the source CRS, module hooks and weights are part
+            # of the key, so a changed transform or datum rebuilds the grid.
+            digest = sidestack_cache_key(
+                entry, grid, processing=source_processing_identity(mod, entry)
+            )
             joint_grid = (
                 bool(self.add_ref_modules)
                 or self.modules is None

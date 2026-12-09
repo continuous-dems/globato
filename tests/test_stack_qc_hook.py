@@ -456,6 +456,44 @@ def test_second_build_reuses_the_cached_qc_grid(tmp_path, monkeypatch):
     assert Path(first).stat().st_mtime_ns == stamp
 
 
+def test_qc_grid_cache_follows_source_processing(tmp_path, monkeypatch):
+    """A changed module hook (e.g. a datum rule) or weight must not reuse the
+    cached QC grid."""
+    from fetchez.hooks import FetchHook
+
+    class Datum(FetchHook):
+        name = "fixture_datum"
+        stage = "manifest"
+
+        def __init__(self, srs="EPSG:32611", **kwargs):
+            super().__init__(**kwargs)
+            self.srs = srs
+
+        def run(self, entries):
+            return entries
+
+    monkeypatch.chdir(tmp_path)
+    region = Region(350000.0, 350189.0, 3749811.0, 3750000.0, srs="EPSG:32611")
+
+    def run(srs="EPSG:32611", weight=1.0):
+        mod = FixtureMB(
+            str(points(tmp_path)),
+            src_region=region,
+            outdir=str(tmp_path / "src"),
+            weight=weight,
+            hook=[Datum(srs=srs)],
+        )
+        mod.run()
+        grid = StackQCGrid(modules="mbdb", res="9", qc_res="3", crs="EPSG:32611")
+        out = run_fetchez([mod], threads=1, global_hooks=[grid], ignore_failures=False)
+        return out[0][1]["artifacts"]["stack-qc-grid"]
+
+    first = run()
+    assert run() == first
+    assert run(srs="EPSG:4979") != first
+    assert run(weight=0.5) != first
+
+
 def test_stack_qc_grid_refuses_entries_without_points_or_cache(tmp_path):
     region = Region(350000.0, 350189.0, 3749811.0, 3750000.0, srs="EPSG:32611")
     mod = FixtureMB(str(points(tmp_path)), src_region=region, outdir=str(tmp_path))
