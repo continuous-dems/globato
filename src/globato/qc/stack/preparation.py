@@ -254,7 +254,17 @@ def run_filter(
                 inventory["reference_sources"] = list(references)
         io.write(cache / "SOURCES.json", inventory)
         result = processing.process(
-            inventory, qc.settings, cache, builder, workers=qc.workers
+            inventory,
+            qc.settings,
+            cache,
+            builder,
+            workers=qc.workers,
+            # The review pages read the working surfaces after the final DEM.
+            keep_surfaces=bool(
+                getattr(qc, "keep_working_surfaces", True)
+                or getattr(qc, "viz", False)
+                or getattr(qc, "review_planned", False)
+            ),
         )
         if profile is not None:
             profile.extend(builder.profile_events)

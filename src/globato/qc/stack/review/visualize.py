@@ -454,6 +454,15 @@ def completed(run, *, cache, result, stack, region, final, viz=False):
     if "qc_res" in result:
         details += f" QC grid: {result['qc_res']} coordinate units; final DEM grid: {result['dem_resolution']}."
     root = Path(cache)
+    if not (root / "baseline/COMPLETE.json").exists():
+        # A successful run deletes its working surfaces unless the stack_qc
+        # hook has viz or keep_working_surfaces set.
+        logger.warning(
+            "Stack QC review: working surfaces were removed from %s; rerun Stack "
+            "QC with keep_working_surfaces=true (or viz) for review pages",
+            root,
+        )
+        return []
     baseline_receipt = json.loads((root / "baseline/COMPLETE.json").read_text())
     baseline = baseline_receipt["dem"]
     colors = reference_limits(baseline)

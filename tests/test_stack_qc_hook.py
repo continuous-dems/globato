@@ -100,6 +100,10 @@ def build(
         cache_dir=str(tmp_path / "qc"),
         workers=1,
     )
+    if review:
+        # Run directly, not from a recipe plan, stack_qc cannot see the review
+        # hook, so ask it to keep the surfaces the review reads.
+        args["keep_working_surfaces"] = True
     qc = StackQC(**dict(args, **(qc_args or {})))
     mod = FixtureMB(
         str(points(tmp_path)),
@@ -170,7 +174,7 @@ def test_cached_result_is_reused_and_unrelated_changes_do_not_refilter(
     build(tmp_path, final_weights=(0.25,), tag="b")
     assert results(tmp_path) == [first]
     assert first.stat().st_mtime_ns == stamp
-    assert len(list((tmp_path / "qc").glob("*/baseline/COMPLETE.json"))) == 1
+    assert len(list((tmp_path / "qc").glob("*/SOURCES.json"))) == 1
 
 
 @pytest.mark.parametrize(
@@ -185,16 +189,16 @@ def test_filter_settings_or_module_weight_refilter(tmp_path, monkeypatch, change
     monkeypatch.chdir(tmp_path)
     build(tmp_path, tag="a")
     build(tmp_path, tag="b", **change)
-    assert len(list((tmp_path / "qc").glob("*/baseline/COMPLETE.json"))) == 2
+    assert len(list((tmp_path / "qc").glob("*/SOURCES.json"))) == 2
 
 
 def test_more_passes_reuse_earlier_passes(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     build(tmp_path, tag="a")
     build(tmp_path, tag="b", qc_args=dict(max_passes=2))
-    # Same key (passes are not part of it), a second result file, one baseline.
+    # Same key (passes are not part of it), a second result file, one entry.
     assert len(results(tmp_path)) == 2
-    assert len(list((tmp_path / "qc").glob("*/baseline/COMPLETE.json"))) == 1
+    assert len(list((tmp_path / "qc").glob("*/SOURCES.json"))) == 1
 
 
 def test_hook_refuses_a_multi_stack_pipeline(tmp_path):
@@ -410,7 +414,7 @@ def test_review_finds_results_after_focus_sink_dropped_them(tmp_path, monkeypatc
 
     monkeypatch.chdir(tmp_path)
     context = FetchContext()
-    build(tmp_path, context=context)
+    build(tmp_path, context=context, qc_args=dict(keep_working_surfaces=True))
     assert len(context.artifacts.find("stack_qc")) == 1
     dem = tmp_path / "a" / "dem.tif"
     focused = [(None, dict(dst_fn=str(dem), artifacts={"multi_stack": "x.tif"}))]

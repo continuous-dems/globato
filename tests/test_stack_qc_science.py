@@ -1,5 +1,6 @@
 """Array science and real source-mask regressions, independent of fetching."""
 
+from pathlib import Path
 import numpy as np
 import pytest
 import rasterio
@@ -457,3 +458,58 @@ def test_pool_workers_stop_when_the_build_is_killed(tmp_path):
             if state != "Z":
                 alive.append(pid)
     assert not alive, f"orphaned workers: {alive}"
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_working_surfaces_are_removed_once_unused(tmp_path, monkeypatch, keep):
+    """Without keep_surfaces, a pass deletes the surface before it and a finished
+    run deletes the rest; masks, manifests and the result record stay."""
+    import shutil
+    from globato.qc.stack import processing
+
+    z = np.full((64, 64), -100.0, "float32")
+    p, base = pool(tmp_path, z)
+    inventory = p.inv
+    p.close()
+    cache = tmp_path / "loop"
+    peak = []
+
+    def build(manifest, output):
+        output.mkdir(parents=True, exist_ok=True)
+        dem = output / "dem.tif"
+        shutil.copyfile(base, dem)
+        peak.append(len(list((cache / "dems").glob("*/dem.tif"))))
+        return str(dem)
+
+    def reject(pool, parent, parent_dem, folder, *args, settings=None, workers=1):
+        assert Path(parent_dem).is_file(), "the parent surface must still exist"
+        with rasterio.open(parent["masks"]["s0"]["mask"]) as ds:
+            previous = ds.read(1).astype(bool)
+        mask = previous.copy()
+        mask[20, 20 + int(previous.sum())] = True
+        writer = MaskWriter(folder / "MASKS", pool)
+        writer.put(pool.records[0], (slice(0, 64), slice(0, 64)), mask, previous)
+        return writer.finish(
+            dict(source_counts={"s0": dict(observed=z.size, rejected=int(mask.sum()))})
+        )
+
+    monkeypatch.setattr(sw, "reject", reject)
+    result = processing.process(
+        inventory,
+        Settings(max_passes=5, stop_when_stable=False, terrain_restoration=0),
+        cache,
+        build,
+        keep_surfaces=keep,
+    )
+    surfaces = list(cache.glob("dems/*/dem.tif")) + list(cache.glob("baseline/*.tif"))
+    final = read(result["manifest"])
+    assert Path(result["manifest"]).is_file()
+    assert all(Path(m["mask"]).is_file() for m in final["masks"].values())
+    assert list(cache.glob("result_*.json"))
+    if keep:
+        assert len(surfaces) == 5
+    else:
+        assert surfaces == []
+        # Counted as each surface is written: the baseline, the surface it is
+        # built from, and the new one; the older surfaces are already gone.
+        assert max(peak) <= 3

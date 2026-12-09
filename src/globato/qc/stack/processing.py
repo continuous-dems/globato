@@ -33,7 +33,10 @@ def changes(before, after):
     return dict(maximum_absolute_change_m=largest, coverage_changed_cells=coverage)
 
 
-def process(inventory, settings, cache, build, workers=1):
+def process(inventory, settings, cache, build, workers=1, keep_surfaces=True):
+    """Run the passes; with ``keep_surfaces=False``, a successful run deletes the
+    working surfaces (baseline and per-pass DEMs) once nothing reads them. The
+    masks, manifests and result record stay, so a rerun is still a cache hit."""
     if settings.method == "connectivity":
         from .connectivity_processing import process as connectivity_process
 
@@ -46,16 +49,51 @@ def process(inventory, settings, cache, build, workers=1):
     store_dir = cache / "source_store"
     shutil.rmtree(store_dir, ignore_errors=True)
     try:
-        return _process(inventory, settings, cache, build, pool, workers, store_dir)
+        return _process(
+            inventory, settings, cache, build, pool, workers, store_dir, keep_surfaces
+        )
     finally:
         pool.close()
         shutil.rmtree(store_dir, ignore_errors=True)
 
 
-def _process(inventory, settings, cache, build, pool, workers=1, store_dir=None):
+def _surface_folder(cache, dem):
+    """The cache folder holding working DEM ``dem``, or None if it is elsewhere."""
+    folder = Path(dem).resolve().parent
+    root = Path(cache).resolve()
+    if folder.parent == root / "dems" or folder == root / "baseline":
+        return folder
+    return None
+
+
+def _drop_surface(cache, dem, memo, keep=()):
+    """Delete working DEM ``dem``'s cache folder unless it holds one in ``keep``."""
+    folder = _surface_folder(cache, dem)
+    if folder is None or any(
+        Path(k).resolve().parent == folder for k in keep if k is not None
+    ):
+        return 0
+    size = sum(f.stat().st_size for f in folder.rglob("*") if f.is_file())
+    shutil.rmtree(folder, ignore_errors=True)
+    for key in [k for k, v in memo.items() if Path(v).resolve().parent == folder]:
+        del memo[key]
+    return size
+
+
+def _process(
+    inventory,
+    settings,
+    cache,
+    build,
+    pool,
+    workers=1,
+    store_dir=None,
+    keep_surfaces=True,
+):
     started = time.perf_counter()
     memo = {}
     verified = {}
+    freed = 0
 
     def ensure_store():
         """Decode the sources once, before the first step that reads them."""
@@ -158,6 +196,12 @@ def _process(inventory, settings, cache, build, pool, workers=1, store_dir=None)
         )
         parent = current
         if current_dem is not None:
+            # Each surface is built from the one before it, so only the newest
+            # and the baseline (restoration reads it) are still needed.
+            if not keep_surfaces and parent_dem != current_dem:
+                freed += _drop_surface(
+                    cache, parent_dem, memo, keep=(baseline, current_dem)
+                )
             parent_dem = current_dem
         if settings.stop_when_stable and stable >= settings.stable_consecutive_passes:
             break
@@ -222,4 +266,11 @@ def _process(inventory, settings, cache, build, pool, workers=1, store_dir=None)
         ),
     )
     write(cache / ("result_" + digest(settings.to_dict()) + ".json"), result)
+    if not keep_surfaces:
+        # The result is recorded; nothing else in this run reads the surfaces.
+        for dem in {parent_dem, baseline}:
+            freed += _drop_surface(cache, dem, memo)
+        if (cache / "dems").is_dir() and not any((cache / "dems").iterdir()):
+            (cache / "dems").rmdir()
+        log(f"Stack QC: removed working surfaces, {freed / 2**30:.2f} GiB freed")
     return result

@@ -208,6 +208,7 @@ class StackQC(FetchHook):
         "workers": "Processes for the geometry step (results do not depend on it).",
         "method": "geometry (default) or connectivity (experimental, two passes).",
         "viz": "Automatically publish review products and a Raster Viz catalog after the final DEM.",
+        "keep_working_surfaces": "Keep the intermediate working DEMs in the QC cache (always kept with viz); by default a successful run deletes them.",
     }
 
     def __init__(
@@ -220,6 +221,7 @@ class StackQC(FetchHook):
         max_passes=Settings.max_passes,
         method="geometry",
         viz=False,
+        keep_working_surfaces=False,
         stop_when_stable=Settings.stop_when_stable,
         consensus=Settings.consensus,
         survey_exclusion=Settings.survey_exclusion,
@@ -271,6 +273,7 @@ class StackQC(FetchHook):
             restoration_fit_scale=float(restoration_fit_scale),
         )
         self.viz = str2bool(viz)
+        self.keep_working_surfaces = str2bool(keep_working_surfaces)
         self.res = res
         self.crs = crs
         self.qc_res = qc_res
@@ -387,6 +390,11 @@ class StackQC(FetchHook):
         plan = getattr(getattr(self, "context", None), "plan", None)
         _validate_recipe_selectors(self.modules, plan)
         _validate_recipe_selectors(self.add_ref_modules, plan)
+        # A stack_qc_review hook reads the working surfaces after the final DEM.
+        self.review_planned = any(
+            str(getattr(h, "name", "")).replace("-", "_") == "stack_qc_review"
+            for h in (getattr(plan, "global_hooks", None) or [])
+        )
         known_ids = _known_instance_ids(plan, entries)
         selected, references = [], []
         for mod, entry in entries:
