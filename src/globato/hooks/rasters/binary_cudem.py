@@ -249,7 +249,9 @@ class BinaryCudemStepDown(RasterGlobalHook):
 
             self.weights.append(next_weight)
 
-        if self.weights[-1] > 0:
+        # The coarsest tier takes everything left (weight 0). Add it when the
+        # given weights stop short of it, including when they already end in 0.
+        if self.weights[-1] > 0 or len(self.weights) < target_tiers:
             self.weights.append(0.0)
 
         with rasterio.open(src_path) as src:
