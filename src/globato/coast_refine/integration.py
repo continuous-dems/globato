@@ -20,7 +20,6 @@ import numpy as np
 from pyproj import CRS, Transformer
 import rasterio
 from rasterio.windows import Window
-from shapely.geometry import box
 from filelock import FileLock
 
 from fetchez.entry import set_contribution_id
@@ -34,6 +33,7 @@ from .artifact import MODES, MaskArtifact
 from .masking import publish_masked_source
 from .selection import horizontal_crs
 from .provenance import source_snapshot, preparation_scope_with_tier_support
+from .geometry_crs import transform_bounds_polygon
 from .support import (
     pad_evidence_for_native_tiers,
     publish_preparation_evidence,
@@ -1146,36 +1146,12 @@ class CoastRefineFinalize(FetchHook):
                 _require_valid_evidence(original)
                 evidence, _ = pad_evidence_for_native_tiers(original, self.resolutions)
                 module = selected[0][0]
-                scope = (
-                    gpd.GeoSeries(
-                        [
-                            box(
-                                module.region.xmin,
-                                module.region.ymin,
-                                module.region.xmax,
-                                module.region.ymax,
-                            )
-                        ],
-                        crs=horizontal_crs(module.region.srs or 4326),
-                    )
-                    .to_crs(4326)
-                    .iloc[0]
-                )
-                native_roi = (
-                    gpd.GeoSeries(
-                        [
-                            box(
-                                module.region.xmin,
-                                module.region.ymin,
-                                module.region.xmax,
-                                module.region.ymax,
-                            )
-                        ],
-                        crs=horizontal_crs(module.region.srs or 4326),
-                    )
-                    .to_crs(horizontal_crs(self.crs))
-                    .total_bounds
-                )
+                region = module.region
+                bounds = (region.xmin, region.ymin, region.xmax, region.ymax)
+                scope = transform_bounds_polygon(bounds, region.srs or 4326)
+                native_roi = transform_bounds_polygon(
+                    bounds, region.srs or 4326, self.crs
+                ).bounds
                 with rasterio.open(evidence) as grid:
                     native_bounds = [
                         min(native_roi[0], grid.bounds.left),

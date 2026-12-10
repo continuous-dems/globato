@@ -1,9 +1,11 @@
 """2D geometry uses horizontal CRS components; elevations remain source-owned."""
 
 from pathlib import Path
+import geopandas as gpd
 import numpy as np
 import pyproj
 import rasterio
+from shapely.geometry import box
 from .selection import horizontal_crs
 
 
@@ -15,6 +17,17 @@ def horizontal_frame(frame):
         frame.set_crs(horizontal, allow_override=True)
         if pyproj.CRS(frame.crs).is_compound
         else frame
+    )
+
+
+def transform_bounds_polygon(bounds, source, target=4326):
+    """Transform rectangle edges in the horizontal CRS, not just its corners."""
+    west, south, east, north = bounds
+    step = max(east - west, north - south) / 64
+    return (
+        gpd.GeoSeries([box(*bounds).segmentize(step)], crs=horizontal_crs(source))
+        .to_crs(horizontal_crs(target))
+        .iloc[0]
     )
 
 

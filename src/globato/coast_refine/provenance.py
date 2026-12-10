@@ -2,11 +2,10 @@
 
 from pathlib import Path
 import math
-import geopandas as gpd
-from pyproj import CRS
-from shapely.geometry import box
 from shapely.ops import unary_union
 from ._io import digest, raster_files, serializable
+from .geometry_crs import transform_bounds_polygon
+from .selection import horizontal_crs
 
 
 def preparation_scope_with_tier_support(declared_aoi, evidence_bounds, evidence_crs):
@@ -19,13 +18,10 @@ def preparation_scope_with_tier_support(declared_aoi, evidence_bounds, evidence_
     EPSG:5498 is a *compound* NAD83 + NAVD88 CRS; only its horizontal part
     applies to polygon extents. Never use vertical transforms for 2D support.
     """
-    source_crs = CRS.from_user_input(evidence_crs)
-    horizontal = source_crs.sub_crs_list[0] if source_crs.is_compound else source_crs
+    horizontal = horizontal_crs(evidence_crs)
     if not horizontal.is_geographic and not horizontal.is_projected:
         raise ValueError("Tier support needs a horizontal raster CRS")
-    support = (
-        gpd.GeoSeries([box(*evidence_bounds)], crs=horizontal).to_crs(4326).iloc[0]
-    )
+    support = transform_bounds_polygon(evidence_bounds, horizontal)
     expanded = unary_union([declared_aoi, support])
     if not expanded.covers(declared_aoi) or not expanded.covers(support):
         # GEOS unions of nearly coincident projected edges sometimes leave an
