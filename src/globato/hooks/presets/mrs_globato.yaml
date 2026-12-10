@@ -17,15 +17,79 @@ hooks:
       crs: epsg:4326+3855
 
   - name: fusion_consistency
-    id: side-stack-consistency
+    id: fusion-consistency-1
     args:
+      source_artifact: side-stack
+      output_artifact: qc-side-stack-1
       group_by: survey_id
+
+      internal_consistency: true
+      internal_min_count: 10
+      protect_internal_agreement: true
+
+      # Disable the earlier neighborhood count weighting
+      # to isolate the new direct-evidence behavior.
+      support_weighted_coherence: false
+
+      # New direct-evidence scoring.
+      direct_evidence_scrutiny: true
+      direct_min_peer_count: 8
+      direct_support_ratio: 0.65
+      direct_support_full_ratio: 0.80
+      direct_residual_multiplier: 3.0
+      direct_residual_full_multiplier: 4.0
+
+      # New spatial-evidence route
+      direct_spatial_evidence: true
+      direct_spatial_min_peer_count: 8
+      direct_spatial_min_cells: 24
+      direct_spatial_full_cells: 48
+
+      # Extreme contradictions without internal survey peers
+      extreme_evidence: true
+      extreme_min_peer_count: 5
+      extreme_min_cells: 8
+      extreme_full_cells: 16
+      extreme_residual_multiplier: 10
+      extreme_residual_full_multiplier: 20
+
+      dispersion_evidence: true
+      dispersion_min_peer_count: 5
+      dispersion_min_cells: 8
+      dispersion_full_cells: 12
+      dispersion_min_source_std_m: 10
+      dispersion_max_peer_std_m: 3
+      dispersion_max_peer_terrain_std_m: 12
+      dispersion_peer_std_floor_m: 2
+      dispersion_std_ratio: 4
+      dispersion_full_std_ratio: 8
+      dispersion_residual_multiplier: 8
+      dispersion_residual_full_multiplier: 16
+
       hard: true
+      hard_threshold: 0.2
       floor: 0.1
       sigma: 4
       min_residual: 5
-      source_artifact: side-stack
-      output_artifact: qc-side-stack
+      residual_span: 100
+      min_peer_cells: 1
+
+      debug: true
+      debug_sources: "0083_20181021_031156_SallyRide, 0291_20181021_030152_SallyRide, 0092_20201016_135638_SallyRide, 0038_20161113_071850_ShipName, 9415hs.d292, 9415hs.d291, 9415hs.d290"
+      debug_artifact: fusion-consistency-debug
+      debug_dir: "%name%_%batch_name%"
+
+  # - name: fusion_consistency
+  #   id: side-stack-consistency
+  #   args:
+  #     group_by: survey_id
+  #     hard: true
+  #     hard_threshold: 0.2
+  #     floor: 0.1
+  #     sigma: 4
+  #     min_residual: 5
+  #     source_artifact: side-stack
+  #     output_artifact: qc-side-stack
 
   - name: stack_combine
     id: side-stack-combine
@@ -33,7 +97,8 @@ hooks:
       res: 3s
       strategy: mixed
       weight_threshold: 1/2/4
-      source_artifact: qc-side-stack
+      # source_artifact: qc-side-stack
+      source_artifact: qc-side-stack-1
       missing: error
       output: multi_stack.tif
       state: multi_stack.fusion.tif
@@ -44,7 +109,7 @@ hooks:
     id: side-stack-provenance
     args:
       stage: stack
-      source_artifact: qc-side-stack
+      source_artifact: qc-side-stack-1
       state_dir: provenance_state
       output: stack_sources.vrt
       vector_output: stack_sources.gpkg
