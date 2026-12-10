@@ -346,6 +346,9 @@ def resolve_canonical_source_signature(cfg: Any) -> CanonicalSourceSignature:
                 else None,
                 mask=True,
             ),
+            "connected_water_mask": _raster_source_identity(
+                cfg.source_connected_water_mask, mask=True
+            ),
             "estuary_transition_mask": _raster_source_identity(
                 cfg.estuary_transition_mask, mask=True
             ),

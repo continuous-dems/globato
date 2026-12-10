@@ -49,30 +49,33 @@ def _require_canonical_authoritative_inputs(
         raise RuntimeError(
             f"river_workflow_authoritative_bed_noncanonical_support_source:{actual_support}:{expected_support}"
         )
-    return expected_measured, expected_support
+    bed_raster = ctx.authoritative_bed_path
+    if not bed_raster.is_file():
+        raise RuntimeError(
+            f"river_workflow_missing_canonical_bed_observations:{bed_raster}"
+        )
+    return bed_raster, expected_support
 
 
 def _sample_authoritative_bed_from_canonical_rasters(
     centerline_points_gdf: gpd.GeoDataFrame,
     *,
-    measured_raster_path: Path,
+    bed_raster_path: Path,
     support_mask_path: Path,
     ctx: RiverWorkflowContext,
 ) -> tuple[gpd.GeoDataFrame, dict[str, object]]:
     measured_vals, sample_method, snap_distance_m, measured_diag = (
-        sample_raster_to_points(centerline_points_gdf, measured_raster_path)
+        sample_raster_to_points(centerline_points_gdf, bed_raster_path)
     )
-    # The canonical bed-support raster contains authoritative measured cells
-    # only. A finite nearby sampled value is support; requiring the separate
-    # mask at the exact centerline discarded valid boundary controls located
-    # one or two cells away.
+    # This raster already screens donors on the source and solve grids.
+    # Keep the bounded search for eligible bed samples near the centerline.
     bed_mask = np.isfinite(measured_vals)
-    with rasterio.open(measured_raster_path) as ds:
+    with rasterio.open(bed_raster_path) as ds:
         has_weights = ds.count >= 2 and ds.descriptions[1] == "model_weight"
     # The canonical raster enforces identical valid support in both bands.
     # Sampling band two uses the same containing cell or same snapped cell.
     model_weights = (
-        sample_raster_to_points(centerline_points_gdf, measured_raster_path, band=2)[0]
+        sample_raster_to_points(centerline_points_gdf, bed_raster_path, band=2)[0]
         if has_weights
         else np.ones_like(measured_vals)
     )
@@ -93,7 +96,9 @@ def _sample_authoritative_bed_from_canonical_rasters(
     out["authoritative_bed_sample_method"] = sample_method
     out["authoritative_bed_snap_distance_m"] = snap_distance_m
     out["authoritative_source_role"] = "canonical_authoritative_bed"
-    out["authoritative_source_path"] = str(measured_raster_path)
+    out["authoritative_source_path"] = str(bed_raster_path)
+    # The support mask describes all measurements. Bed eligibility is encoded
+    # by the valid cells in the bed raster.
     out["authoritative_support_mask_path"] = str(support_mask_path)
     out["canonical_system_id"] = (
         str(ctx.canonical_system_id) if ctx.canonical_system_id is not None else None
@@ -136,7 +141,7 @@ def _sample_authoritative_bed_from_canonical_rasters(
         if ctx.canonical_system_id is not None
         else None,
         "canonical_network_gpkg": str(ctx.network_gpkg),
-        "measured_raster_path": str(measured_raster_path),
+        "measured_raster_path": str(bed_raster_path),
         "support_mask_path": str(support_mask_path),
         "stations_attempted": int(len(centerline_points_gdf)),
         "support_positive_count": int(np.count_nonzero(support_mask)),
@@ -158,13 +163,13 @@ def run_authoritative_bed_stage(
     centerline_points_path: Path,
     authoritative_result: AuthoritativeStageResult,
 ) -> tuple[Path, dict[str, int]]:
-    measured_raster_path, support_mask_path = _require_canonical_authoritative_inputs(
+    bed_raster_path, support_mask_path = _require_canonical_authoritative_inputs(
         ctx, authoritative_result
     )
     centerline = gpd.read_file(centerline_points_path)
     gdf, diagnostics = _sample_authoritative_bed_from_canonical_rasters(
         centerline,
-        measured_raster_path=measured_raster_path,
+        bed_raster_path=bed_raster_path,
         support_mask_path=support_mask_path,
         ctx=ctx,
     )

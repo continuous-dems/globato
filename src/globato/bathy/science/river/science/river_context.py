@@ -101,6 +101,7 @@ class RiverWorkflowContext:
     selected_reach_count: int
     authoritative_measured_only_path: Path
     authoritative_support_mask_path: Path
+    authoritative_bed_path: Path
     product_cache_root: Path
     product_cache_index_path: Path
     product_cache_key: str
@@ -115,6 +116,7 @@ class RiverWorkflowContext:
             "grid_template_path",
             "authoritative_measured_only_path",
             "authoritative_support_mask_path",
+            "authoritative_bed_path",
             "product_cache_root",
             "product_cache_index_path",
         ):

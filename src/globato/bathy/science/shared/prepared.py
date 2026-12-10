@@ -165,13 +165,18 @@ def run_prepared(
                 "Supply a finalized MultiStack or a prepared elevation raster"
             )
         native_stack = is_finalized_multistack(measured)
-        if native_stack and (
-            measured.scales[:3] != (1.0, 1.0, 1.0)
-            or measured.offsets[:3] != (0.0, 0.0, 0.0)
+        band_count = 3 if native_stack else 1
+        if (
+            not native_stack
+            and measured.count >= 2
+            and measured.descriptions[1] == "model_weight"
         ):
-            raise ValueError(
-                "Finalized MultiStack elevation, count and weight must be unscaled"
-            )
+            band_count = 2
+        if (
+            measured.scales[:band_count] != (1.0,) * band_count
+            or measured.offsets[:band_count] != (0.0,) * band_count
+        ):
+            raise ValueError("River measurement bands must be unscaled")
     if not native_stack and "protected_mask" not in inputs:
         raise ValueError("A prepared elevation raster requires protected_mask")
     reference = read_raster_vertical_reference(

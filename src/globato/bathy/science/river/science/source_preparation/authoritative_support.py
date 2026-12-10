@@ -11,6 +11,7 @@ from pyproj import CRS
 from rasterio.enums import Resampling
 from rasterio.warp import reproject
 
+from globato.bathy.science.shared.coastal_domain import read_water_domain
 from globato.bathy.science.shared.files import ensure_dir
 from globato.bathy.science.shared.raster.nodata import validity_preserving_source
 
@@ -116,9 +117,12 @@ def materialize_prepared_authoritative_measurements(
     authoritative_out_path: Path,
     support_mask_out_path: Path,
     measured_mask: Path | str | None = None,
+    bed_output: Path,
+    bed_domain_mask: Path,
+    connected_water_mask: Path | None = None,
     logger: logging.Logger | None = None,
 ) -> None:
-    """Align authoritative measured values/support to the canonical river grid."""
+    """Align measurements for bank support and eligible bed observations."""
     logger = logger or logging.getLogger(__name__)
     measured_values = Path(measured_values).expanduser().resolve()
     measured_mask_path = (
@@ -245,6 +249,55 @@ def materialize_prepared_authoritative_measurements(
                 ELEVATION_ROLE="authoritative_measured_bed_elevation",
                 AUTHORITATIVE="true",
             )
+
+        # This separate view only supplies bed observations. Keep the existing
+        # all-measurement view for bank WSE and preservation of measured cells.
+        bed = np.ma.filled(src_ds.read(1, masked=True).astype("float32"), np.nan)
+        donor_ok = _valid_mask(bed) & read_water_domain(bed_domain_mask, src_ds)
+        if connected_water_mask is not None:
+            donor_ok &= read_water_domain(connected_water_mask, src_ds)
+        if measured_mask_path is not None:
+            donor_ok &= _align_measured_support_mask(
+                mask_path=measured_mask_path, template_ds=src_ds, logger=logger
+            )
+        if native_stack:
+            native_count = src_ds.read(MULTISTACK_BAND_MAP["count"], masked=True)
+            donor_ok &= np.ma.filled(native_count > 0, False)
+        if weight_band is not None:
+            bed_weight = np.ma.filled(
+                src_ds.read(weight_band, masked=True).astype("float32"), np.nan
+            )
+            donor_ok &= np.isfinite(bed_weight) & (bed_weight > 0)
+            donors = np.stack((bed, bed_weight))
+        else:
+            donors = bed[None]
+        donors[:, ~donor_ok] = np.nan
+
+        bed_values = np.full(
+            (len(donors), *template_ds.shape), np.nan, dtype=np.float32
+        )
+        reproject(
+            donors,
+            bed_values,
+            src_transform=src_ds.transform,
+            src_crs=src_crs,
+            src_nodata=np.nan,
+            dst_transform=template_ds.transform,
+            dst_crs=template_ds.crs,
+            dst_nodata=np.nan,
+            resampling=Resampling.nearest,
+        )
+        solve_ok = valid & read_water_domain(bed_domain_mask, template_ds)
+        if connected_water_mask is not None:
+            solve_ok &= read_water_domain(connected_water_mask, template_ds)
+        solve_ok &= np.isfinite(bed_values).all(axis=0)
+        bed_values[:, ~solve_ok] = WORKFLOW_NODATA
+        with rasterio.open(
+            bed_output, "w", **dict(profile, count=len(bed_values))
+        ) as ds:
+            ds.write(bed_values)
+            if weight_band is not None:
+                ds.set_band_description(2, "model_weight")
 
         mask_profile = profile.copy()
         mask_profile.update(dtype="uint8", nodata=0, count=1)

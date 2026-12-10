@@ -49,6 +49,12 @@ VERTICAL_DATUM_EPSG=5703
 VERTICAL_REFERENCE_CONTRACT=RasterVerticalReference/v1
 ```
 
+Store elevation and weight bands as unscaled physical values. River retains
+eligible nearby depth observations and uses a separate view of the measured
+raster for water-surface estimation from the banks. Prepared masks should
+resolve the wet channel on the measurement grid. Expanding a coarse mask
+onto a finer grid cannot identify subpixel bank or bed conditions.
+
 The declared vertical reference must match `vertical_epsg`. Transform
 measurements into the requested datum before generating the input raster.
 

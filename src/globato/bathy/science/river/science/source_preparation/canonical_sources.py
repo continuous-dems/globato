@@ -41,6 +41,7 @@ class CanonicalMaterializedSources:
 
     authoritative_measured_only_path: Path
     authoritative_support_mask_path: Path
+    authoritative_bed_path: Path
 
 
 def canonical_materialized_source_paths(
@@ -51,6 +52,8 @@ def canonical_materialized_source_paths(
         / "canonical_solve_authoritative_measured_only.tif",
         authoritative_support_mask_path=materialized_dir
         / "canonical_solve_authoritative_support_mask.tif",
+        authoritative_bed_path=materialized_dir
+        / "canonical_solve_bed_observations.tif",
     )
 
 
@@ -83,6 +86,9 @@ def materialize_canonical_authoritative_sources(
             authoritative_out_path=outputs.authoritative_measured_only_path,
             support_mask_out_path=outputs.authoritative_support_mask_path,
             measured_mask=cfg.measured_mask,
+            bed_output=outputs.authoritative_bed_path,
+            bed_domain_mask=cfg.river_guidance_mask,
+            connected_water_mask=cfg.source_connected_water_mask,
             logger=logger,
         )
         _validate_canonical_measured_support(outputs)
@@ -219,6 +225,7 @@ def build_river_workflow_context(
             selected_reach_count=int(canonical.selected_reach_count),
             authoritative_measured_only_path=materialized.authoritative_measured_only_path,
             authoritative_support_mask_path=materialized.authoritative_support_mask_path,
+            authoritative_bed_path=materialized.authoritative_bed_path,
             product_cache_root=product_cache_root,
             product_cache_index_path=cache_index_path,
             product_cache_key=cache_key,

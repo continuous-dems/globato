@@ -50,7 +50,7 @@ class ScientificAlgorithmIdentity:
 
 RIVER_CANONICAL_DOMAIN = ScientificAlgorithmIdentity("river.canonical_domain", "17")
 RIVER_SCIENTIFIC_PRODUCTS = ScientificAlgorithmIdentity(
-    "river.scientific_products", "57"
+    "river.scientific_products", "58-bed-support"
 )
 
 
