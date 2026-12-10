@@ -183,6 +183,23 @@ def test_identity_does_not_silently_alias_deep_or_cyclic_hook_settings(tmp_path)
         source_processing_identity(*pair)
 
 
+def test_raster_hook_runtime_module_does_not_change_source_identity(tmp_path):
+    from globato.hooks.rasters.flats import RasterFlats
+    from globato.hooks.sinks.side_stack import source_processing_identity
+
+    mod, entry = source(tmp_path)
+    hook = RasterFlats(stage="file", size_threshold=5)
+    mod.hooks = [hook]
+    expected = source_processing_identity(mod, entry)
+
+    hook.current_mod = mod
+    assert source_processing_identity(mod, entry) == expected
+
+    hook.size_threshold = 6
+    changed = source_processing_identity(mod, entry)
+    assert changed["native_dataset_id"] != expected["native_dataset_id"]
+
+
 def completed_pair(tmp_path, **kwargs):
     pair = source(tmp_path, **kwargs)
     consume(SideStackGenerate(res=1, cache_dir=tmp_path, fresh=True), pair)

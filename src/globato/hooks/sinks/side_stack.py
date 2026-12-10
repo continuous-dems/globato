@@ -304,6 +304,8 @@ def _stable(value, depth=0):
                 # including modules and hooks, creating recursive object graphs.
                 # It is not part of a hook's processing identity.
                 "context",
+                # Active module reference is runtime state, not configuration.
+                "current_mod",
             )
         },
     }
