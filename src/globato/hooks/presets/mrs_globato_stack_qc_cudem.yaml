@@ -1,0 +1,94 @@
+name: mrs-globato-stack-qc-cudem
+description: "The CUDEM side-stack pipeline with Stack QC filtering of multibeam; use with a bundle whose mbdb has no rq."
+tags:
+  - globato-dem
+  - dem
+
+# mrs-globato (side_stack + stack_combine) with Stack QC filtering the
+# multibeam (mbdb) side-stacks in place of fusion_consistency, on the CUDEM's
+# own 1/9" grid (no stack_qc_grid needed). mrs-globato is taken in parts so
+# stack_qc can go between its hooks; overrides set the CUDEM grid and tiers.
+hooks:
+  - preset: mrs-globato
+    select:
+      name: [spatial-crop, audit, enrich, transfer_log, drop_class]
+
+  - name: side_stack_check
+    id: side-stack-check
+    args:
+      res: .1111111s
+      crs: "EPSG:4269+5703"
+
+  - preset: mrs-globato
+    select:
+      name: [side_stack]
+    overrides:
+      hooks:
+        - id: side-stack
+          args:
+            res: .1111111s
+            crs: "EPSG:4269+5703"
+
+  # Multibeam filtering on the DEM grid; other modules' side-stacks pass
+  # through as qc-side-stack. The interpolation block is its working-DEM
+  # ladder; keep it in step with multi-stack-binary-cudem below.
+  - name: stack_qc
+    id: stack-qc
+    args:
+      modules: mbdb
+      res: .1111111s
+      crs: "EPSG:4269+5703"
+      # Detection thresholds grow with depth below 700 m (at level 2 the 9x9
+      # limit becomes 0.5% of the local median depth); unchanged shallower.
+      depth_scale_crossover: 700
+      interpolation:
+        steps: 5
+        resolutions: .1111111s/.3333333s/1s/3s/9s/15s
+        # Every measured cell anchors every working-DEM tier. With nonzero
+        # tier weights the stack weights decide which cells anchor the finer
+        # tiers (multi_stack reader profile, #314), so low-weight deep-water
+        # blunders survive filtering. One weight per tier.
+        weights: [0, 0, 0, 0, 0, 0]
+        algos: raster_fill/raster_fill/raster_fill/raster_fill/raster_fill/interp_gmt:tension=.95
+        blend_dists: 64/32/16/8/4/2
+        barrier: osm
+        previous_tier_resampling: cubic_spline
+        bathy_max_z: "ocean:-0.01,river:0,lake:None,wetland:None,estuary:0"
+
+  - preset: mrs-globato
+    select:
+      name:
+        - stack_combine
+        - fusion_provenance
+        - focus_sink
+        - raster_stream
+        - ms_binary_cudem
+        - raster_metadata
+        - format_cog
+        - viz_geoshade
+        - cleanup_tmp
+        - copy_artifact
+    overrides:
+      hooks:
+        - id: side-stack-combine
+          args:
+            res: .1111111s
+            crs: "EPSG:4269+5703"
+            weight_threshold: 3/2/1/.75/.5/.4/.3/.2/.1
+
+        - id: multi-stack-binary-cudem
+          args:
+            steps: 5
+            resolutions: .1111111s/.3333333s/1s/3s/9s/15s
+            weights: [2.0, 1.0, 0.5, 0.25, 0.1]
+            blend_dists: 64/32/16/8/4/2
+            algos: raster_fill/raster_fill/raster_fill/raster_fill/raster_fill/interp_gmt:tension=.95
+
+        - id: cudem-metadata
+          args:
+            tags: "Project=CUDEM,Author=NCEI"
+
+        - id: cudem-hillshade
+          args:
+            z_min: -2000
+            z_max: 1000

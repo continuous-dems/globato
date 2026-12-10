@@ -52,10 +52,12 @@ from typing import Any, Mapping
 
 import numpy as np
 import rasterio
+from filelock import FileLock
 from rasterio.crs import CRS
 
 from fetchez.hooks import FetchHook
-from fetchez.utils import float_or, str2bool, str2inc
+from fetchez.utils import float_or, str2bool
+from fetchez.spatial import parse_increments
 from fetchez.entry import source_id, dataset_id
 
 from globato.hooks.transforms.point_pixels import (
@@ -69,8 +71,8 @@ logger = logging.getLogger(__name__)
 
 SIDESTACK_DATATYPE = "FUSION_STATE"
 SIDESTACK_HASH_TAG = "GLOBATO_SIDESTACK_HASH"
-# Authoritative M2D additive writer; reject caches from overwrite-only writers.
-SIDESTACK_CACHE_VERSION = 2
+# reject caches from overwrite-only writers.
+SIDESTACK_CACHE_VERSION = 3
 
 
 # Internal entry metadata used by side-stack pipeline(s).
@@ -115,7 +117,7 @@ SIDESTACK_RECEIPT_FIELDS = {
 def _resolve_grid(region: Any, res: Any, crs: Any) -> dict[str, Any]:
     """Resolve the exact raster grid used by Point2PixelStream."""
 
-    inc = float_or(str2inc(res))
+    inc = float_or(parse_increments(res))
     if inc is None:
         raise ValueError(f"Unable to resolve side-stack resolution {res!r}")
 
@@ -338,7 +340,14 @@ def source_processing_identity(module, entry):
     )
     native = dict(entry)
     path = Path(entry.get("dst_fn") or "")
-    asset_hash = file_digest(path) if path.is_file() else None
+    url = str(entry.get("url") or "")
+
+    # Remote source identity must not depend on whether acquisition
+    # has already materialized the local file.
+    is_remote = url.startswith(("http://", "https://", "ftp://"))
+
+    asset_hash = file_digest(path) if not is_remote and path.is_file() else None
+    # asset_hash = file_digest(path) if path.is_file() else None
     selectors["asset_sha256"] = asset_hash
     if not native.get("url") and entry.get("dst_fn"):
         native["url"] = path.resolve().as_uri()
@@ -467,12 +476,18 @@ class SideStackCheck(FetchHook):
             )
 
             grid = _resolve_grid(region, self.res, self.crs)
-            digest = sidestack_cache_key(entry, grid)
+            processing = source_processing_identity(mod, entry)
+
+            digest = sidestack_cache_key(entry, grid, processing=processing)
 
             cache_path = sidestack_path(entry, cache_dir, digest)
 
+            entry["_sidestack_processing_identity"] = processing
             entry["_sidestack_hash"] = digest
             entry["_sidestack_path"] = cache_path
+            # entry["_sidestack_path"] = sidestack_path(
+            #     entry, cache_dir, digest
+            # )
 
             valid, reason = validate_sidestack(cache_path, grid, digest)
 
@@ -559,6 +574,9 @@ class SideStackGenerate(FetchHook):
             bigtiff="YES",
             dtype="float64",
             nodata=None,
+            # Blocks no source chunk touches are never stored and read back as
+            # zeros, the same additive FusionState; readers can skip them.
+            sparse_ok=True,
         )
         return out
 
@@ -568,13 +586,38 @@ class SideStackGenerate(FetchHook):
         cache_path: str,
         *,
         digest: str,
+        grid: dict,
         entry: dict,
         provenance: dict | None = None,
+        replace_existing: bool = False,
         receipt: dict | None = None,
     ):
         """Write FusionState atomically while yielding identical chunks onward."""
 
         profile = next(raster_stream)
+        expected_crs = CRS.from_wkt(grid["crs"]) if grid["crs"] else None
+        if CRS.from_user_input(profile["crs"]) != expected_crs:
+            raise ValueError(
+                "Side-stack source CRS differs from the build CRS. Apply "
+                "stream_reproject before side_stack or stack_qc; changing a CRS "
+                "label is not a transformation."
+                f"\nExpected: {expected_crs} "
+                f"\nGot: {CRS.from_user_input(profile['crs'])}"
+            )
+        if (
+            profile["width"],
+            profile["height"],
+            profile["transform"],
+            profile["count"],
+        ) != (
+            grid["width"],
+            grid["height"],
+            rasterio.Affine(*grid["transform"]),
+            len(FUSION_BANDS),
+        ):
+            raise ValueError(
+                "Side-stack input must use the build's exact native FusionState grid"
+            )
         yield profile
 
         cache_dir = os.path.dirname(os.path.abspath(cache_path))
@@ -602,12 +645,14 @@ class SideStackGenerate(FetchHook):
                 dst.update_tags(
                     GLOBATO_DATATYPE=SIDESTACK_DATATYPE,
                     GLOBATO_FUSION_VERSION=str(FUSION_STATE_VERSION),
+                    GLOBATO_SIDESTACK_VERSION=str(SIDESTACK_CACHE_VERSION),
                     **{
                         SIDESTACK_HASH_TAG: digest,
                         **sidestack_provenance(entry),
                     },
                 )
 
+                point_count = 0
                 for chunk in raster_stream:
                     window, buff_win, data, ndv, transform = chunk
 
@@ -618,11 +663,21 @@ class SideStackGenerate(FetchHook):
                             f"{len(FUSION_BANDS)} bands; got {data.shape!r}"
                         )
 
-                    # Native FusionState is additive even across overlapping chunks.
+                    # Point chunks can revisit the same cells. FusionState is
+                    # additive.
                     dst.write(dst.read(window=window) + data, window=window)
+                    point_count += int(np.sum(data[FUSION_BAND_MAP["count"] - 1]))
                     yield window, buff_win, data, ndv, transform
+                dst.update_tags(GLOBATO_POINT_COUNT=str(point_count))
 
-            os.replace(tmp_path, cache_path)
+            # Concurrent misses may have produced this same cache entry.
+            # Publish once so another build's copy stays stable.
+            with FileLock(cache_path + ".lock"):
+                valid, _ = validate_sidestack(cache_path, grid, digest)
+                if valid and not replace_existing:
+                    os.remove(tmp_path)
+                else:
+                    os.replace(tmp_path, cache_path)
             completed = True
             if receipt is not None:
                 entry["_sidestack_receipt"] = {
@@ -675,7 +730,7 @@ class SideStackGenerate(FetchHook):
 
             grid = _resolve_grid(region, self.res, self.crs)
             receipt = None
-            processing = None
+
             if self.fresh:
                 # Opt-in branch identity uses Fetchez's existing dataset_id;
                 # no separate source registry or alternate rasterizer.
@@ -721,20 +776,32 @@ class SideStackGenerate(FetchHook):
                     },
                 }
                 receipt = json.loads(json.dumps(receipt, sort_keys=True))
-            digest = sidestack_cache_key(entry, grid, processing=processing)
-            cache_path = entry.get("_sidestack_path") or sidestack_path(
-                entry,
-                cache_dir,
-                digest,
-            )
-            if self.fresh:
+                digest = sidestack_cache_key(entry, grid, processing=processing)
+                cache_path = sidestack_path(entry, cache_dir, digest)
                 entry["_sidestack_hash"] = digest
                 entry["_sidestack_path"] = cache_path
                 entry.pop("_sidestack_receipt", None)
+            else:
+                processing = entry.get("_sidestack_processing_identity")
+                digest = entry.get("_sidestack_hash")
+                cache_path = entry.get("_sidestack_path")
+
+                if not processing or not digest or not cache_path:
+                    processing = source_processing_identity(mod, entry)
+                    digest = sidestack_cache_key(entry, grid, processing=processing)
+                    cache_path = sidestack_path(entry, cache_dir, digest)
+
+                    entry["_sidestack_processing_identity"] = processing
+                    entry["_sidestack_hash"] = digest
+                    entry["_sidestack_path"] = cache_path
 
             valid, reason = validate_sidestack(cache_path, grid, digest)
 
             if valid:
+                entry["_sidestack_hit"] = True
+                entry["stream"] = read_fusion_state_stream(cache_path)
+                entry["stream_type"] = "raster-stream"
+                entry["data_type"] = "fusion-state"
                 entry.setdefault("artifacts", {})["side-stack"] = cache_path
                 continue
 
@@ -753,6 +820,7 @@ class SideStackGenerate(FetchHook):
                 fusion_stream,
                 cache_path,
                 digest=digest,
+                grid=grid,
                 entry=entry,
                 provenance=sidestack_provenance(entry),
                 receipt=receipt,
