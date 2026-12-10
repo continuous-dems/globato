@@ -161,6 +161,7 @@ def build_river_workflow_context(
         river_system_id=str(canonical.canonical_system_id),
         solve_aoi=solve_aoi,
         selected_reach_count=int(canonical.selected_reach_count),
+        network_path=canonical.canonical_network_gpkg,
     )
     identity_values = {
         "river_system_id": str(canonical.canonical_system_id),

@@ -10,14 +10,20 @@ from pathlib import Path
 import shutil
 from typing import Any, Mapping
 
+import geopandas as gpd
 import rasterio
 from fetchez.utils.identity import canonical_json
 
+from globato.bathy.science.river.science.artifact_validation import (
+    RIVER_CANONICAL_FLOW_LAYER,
+    RIVER_CANONICAL_POLYGON_LAYER,
+)
 from globato.bathy.science.shared.files import write_json
 from globato.utils import sha256_file
 from globato.bathy.science.river.science.river_context import RiverWorkflowContext
 from globato.bathy.science.shared.identity import (
     RIVER_SCIENTIFIC_PRODUCTS,
+    canonical_fingerprint,
     stable_raster_data_science_identity,
     stable_raster_mask_science_identity,
 )
@@ -52,8 +58,21 @@ def build_river_network_identity_tag(
     river_system_id: str | None,
     solve_aoi: str,
     selected_reach_count: int | None,
+    network_path: Path,
 ) -> dict[str, Any]:
+    # Compare network contents because equivalent GeoPackages can differ in
+    # their container metadata after materialization.
+    layers = {}
+    for layer in (RIVER_CANONICAL_FLOW_LAYER, RIVER_CANONICAL_POLYGON_LAYER):
+        frame = gpd.read_file(network_path, layer=layer)
+        attributes = frame.drop(columns=frame.geometry.name)
+        attributes["geometry_wkb"] = frame.geometry.to_wkb(hex=True)
+        layers[layer] = (
+            str(frame.crs),
+            attributes.to_json(orient="split", index=False, double_precision=15),
+        )
     return {
+        "solve_geometry": canonical_fingerprint(layers),
         "river_system_id": str(river_system_id)
         if river_system_id is not None
         else None,
@@ -327,6 +346,9 @@ def _raster_source_identity(
         if mask
         else stable_raster_data_science_identity(candidate)
     )
+    if not mask:
+        with rasterio.open(candidate) as dataset:
+            identity["band_descriptions"] = dataset.descriptions
     return {"kind": "raster_source", "exists": True, "identity": identity}
 
 

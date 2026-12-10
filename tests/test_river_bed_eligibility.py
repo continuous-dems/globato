@@ -1,3 +1,4 @@
+import geopandas as gpd
 import numpy as np
 import pytest
 import rasterio
@@ -91,3 +92,31 @@ def test_prepared_raster_requires_unscaled_values(tmp_path):
         run_prepared(
             inputs_file=request, out_dir=tmp_path / "out", cache_root=tmp_path / "cache"
         )
+
+
+def test_science_cache_tracks_network_and_weight_roles(tmp_path):
+    request = _write_reach_inputs(tmp_path)
+    network = tmp_path / "network.gpkg"
+    cache = tmp_path / "cache"
+    for name in ("original", "network_changed", "weight_changed"):
+        if name == "network_changed":
+            edges = gpd.read_file(network, layer="graph_edges")
+            for field in ("station_downstream_from_m", "station_downstream_to_m"):
+                edges[field] += 500
+            edges.to_file(network, layer="graph_edges")
+        if name == "weight_changed":
+            with rasterio.open(tmp_path / "measured.tif", "r+") as ds:
+                ds.set_band_description(2, "unrelated")
+        result = run_prepared(
+            inputs_file=request, out_dir=tmp_path / name, cache_root=cache
+        )
+        assert (
+            result["details"]["metrics"]["cache_stages"]["scientific_products"]
+            == "BUILT"
+        )
+        if name == "weight_changed":
+            science = result["details"]["metrics"]["scientific_outputs"][
+                "river_science"
+            ]
+            bed = gpd.read_file(science, layer="measured_bed")
+            assert set(bed["bed_model_weight"]) == {1.0}
