@@ -150,12 +150,22 @@ def build_dem_overrides(
         "provenance",
         "source_masks",
         "multi_stack",
+        "side_stack_check",
         "side_stack",
         "stack_combine",
+        "stack_qc",
+        "stack_qc_grid",
     ):
         update(name, res=increment)
     if target_srs is not None:
-        for name in ("multi_stack", "side_stack", "stack_combine"):
+        for name in (
+            "multi_stack",
+            "side_stack_check",
+            "stack_qc",
+            "stack_qc_grid",
+            "side_stack",
+            "stack_combine",
+        ):
             update(name, crs=target_srs)
     if nodata is not None:
         update("multi_stack", nodata=nodata)

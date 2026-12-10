@@ -78,3 +78,38 @@ def test_simple_stack_invalid_res(tmp_path, res):
         hook._create_accumulator(
             str(tmp_path / "stack.tif"), Region(0, 0.01, 0, 0.01, srs="EPSG:4326")
         )
+
+
+@pytest.mark.parametrize(
+    "weights, expected",
+    [
+        ([0.6, 0.4, 0.2], [0.6, 0.4, 0.2, 0.0]),
+        ([0, 0, 0, 0], [0.0, 0.0, 0.0, 0.0]),
+        # Ending in 0 with one weight short: the coarsest tier still gets one.
+        ([0, 0, 0], [0.0, 0.0, 0.0, 0.0]),
+    ],
+)
+def test_binary_cudem_gives_every_tier_a_weight(tmp_path, weights, expected):
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_origin
+
+    src = tmp_path / "stack.tif"
+    with rasterio.open(
+        src,
+        "w",
+        driver="GTiff",
+        width=4,
+        height=4,
+        count=1,
+        dtype="float32",
+        crs="EPSG:4326",
+        transform=from_origin(-120, 35, ARCSEC, ARCSEC),
+    ) as ds:
+        ds.write(np.zeros((1, 4, 4), "float32"))
+    hook = BinaryCudemStepDown(
+        steps=3, resolutions="1s/3s/9s/15s", weights=weights, blend_dists="32/16/8/4"
+    )
+    hook._setup_steps(str(src))
+    assert hook.weights == expected
+    assert len(hook.weights) == len(hook.resolutions)

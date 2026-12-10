@@ -16,6 +16,7 @@ import os
 import sys
 import shutil
 import subprocess
+import threading
 import logging
 import io
 
@@ -70,6 +71,18 @@ def pava_non_decreasing(values):
     for first, last, mean in zip(starts, ends, means):
         out[first:last] = mean
     return out
+
+
+def parse_increment(value):
+    """Preserve numeric CRS units; delegate suffixed increments to Fetchez.
+
+    Numeric values ending in zero must not lose their final digit when the
+    upstream parser interprets the last character as a unit suffix.
+    """
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return str2inc(value)
 
 
 def is_globato_source(meta):
@@ -149,7 +162,7 @@ def yield_cmd(cmd, data_fun=None, verbose=False, cwd="."):
     if verbose:
         logger.info(f"Running cmd {cmd.rstrip()}...")
 
-    pipe_stdin = subprocess.PIPE if data_fun is not None else None
+    pipe_stdin = subprocess.PIPE if data_fun is not None else subprocess.DEVNULL
 
     p = subprocess.Popen(
         cmd,
@@ -161,26 +174,43 @@ def yield_cmd(cmd, data_fun=None, verbose=False, cwd="."):
         cwd=cwd,
     )
 
+    # Drain stderr (and feed stdin) in threads while stdout is read here, so a
+    # full pipe on one stream never blocks the command or this generator.
+    def drain_stderr():
+        for err_line in io.TextIOWrapper(p.stderr, encoding="utf-8", errors="replace"):
+            if verbose and err_line.strip():
+                logger.error(err_line.rstrip())
+
+    def feed_stdin():
+        try:
+            data_fun(p.stdin)
+        except BrokenPipeError:
+            pass
+        finally:
+            try:
+                p.stdin.close()
+            except BrokenPipeError:
+                pass
+
+    threads = [threading.Thread(target=drain_stderr, daemon=True)]
     if data_fun is not None:
         if verbose:
             logger.info("Piping data to cmd subprocess...")
-        data_fun(p.stdin)
-        p.stdin.close()
+        threads.append(threading.Thread(target=feed_stdin, daemon=True))
+    for thread in threads:
+        thread.start()
 
-    io_reader = io.TextIOWrapper(p.stderr, encoding="utf-8")
-    while p.poll() is None:
-        err_line = io_reader.readline()
-        if verbose and err_line:
-            logger.error(err_line.rstrip())
-            sys.stderr.flush()
-
-        line = p.stdout.readline().decode("utf-8")
-        if not line:
-            break
-        yield line
-
-    p.stdout.close()
-    p.stderr.close()
+    try:
+        for line in p.stdout:
+            yield line.decode("utf-8")
+    finally:
+        p.stdout.close()
+        if p.poll() is None:
+            p.kill()  # the caller stopped reading early
+        p.wait()
+        for thread in threads:
+            thread.join()
+        p.stderr.close()
     if verbose:
         logger.info(f"Ran cmd {cmd.rstrip()}, returned {p.returncode}.")
 
@@ -216,7 +246,7 @@ def globatize_modules(modules, shared_cache=None, crs=None, res=None):
 
     # Expand the Modules & Bundles
     modules = Recipe({})._expand_modules(modules)
-    res = str2inc(res)
+    res = parse_increment(res)
     for mod in modules:
         hooks = mod.setdefault("hooks", [])
 
@@ -579,7 +609,7 @@ def resolve_barrier(
             if needs_reproject:
                 geoms = [shapely_transform(transformer.transform, g) for g in geoms]
 
-            inc = str2inc(res)
+            inc = parse_increment(res)
             width = int(round(region.width / inc))
             height = int(round(region.height / inc))
             transform = from_bounds(
