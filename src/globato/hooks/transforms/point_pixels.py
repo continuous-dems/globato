@@ -51,6 +51,26 @@ FUSION_BANDS = (
 
 FUSION_BAND_MAP = {name: index + 1 for index, name in enumerate(FUSION_BANDS)}
 
+# GLOBATO_DATATYPE tag of a FusionState raster.
+FUSION_STATE_DATATYPE = "FUSION_STATE"
+
+
+def fusion_state_schema_errors(src):
+    """Check an open FusionState raster's schema, independently of grid and identity."""
+    tags = src.tags()
+    problems = []
+    if tags.get("GLOBATO_DATATYPE") != FUSION_STATE_DATATYPE:
+        problems.append("not a FusionState (GLOBATO_DATATYPE)")
+    if tags.get("GLOBATO_FUSION_VERSION") != str(FUSION_STATE_VERSION):
+        problems.append("FusionState version mismatch")
+    if src.count != len(FUSION_BANDS):
+        problems.append("band count mismatch")
+    if tuple(src.descriptions) != FUSION_BANDS:
+        problems.append("band schema mismatch")
+    if any(dtype != "float64" for dtype in src.dtypes):
+        problems.append("dtype mismatch (expected float64)")
+    return problems
+
 
 @dataclass(frozen=True)
 class FinalizedFusion:

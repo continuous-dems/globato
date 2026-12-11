@@ -65,13 +65,14 @@ from globato.utils import sha256_file as file_digest
 from globato.hooks.transforms.point_pixels import (
     FUSION_BAND_MAP,
     FUSION_BANDS,
+    FUSION_STATE_DATATYPE,
     FUSION_STATE_VERSION,
     Point2PixelStream,
 )
 
 logger = logging.getLogger(__name__)
 
-SIDESTACK_DATATYPE = "FUSION_STATE"
+SIDESTACK_DATATYPE = FUSION_STATE_DATATYPE
 SIDESTACK_HASH_TAG = "GLOBATO_SIDESTACK_HASH"
 # reject caches from overwrite-only writers.
 SIDESTACK_CACHE_VERSION = 3
@@ -184,31 +185,6 @@ def sidestack_path(
     base_dir = Path(cache_dir or os.path.dirname(str(entry.get("dst_fn", "."))) or ".")
     base_dir.mkdir(parents=True, exist_ok=True)
     return str(base_dir / f"{_safe_basename(entry)}_{digest[:16]}_sidestack.tif")
-
-
-def fusion_state_schema_errors(src):
-    """Check the on-disk FusionState schema independently of grid and identity."""
-    tags = src.tags()
-    problems = []
-    if tags.get("GLOBATO_DATATYPE") != SIDESTACK_DATATYPE:
-        problems.append("not a FusionState (GLOBATO_DATATYPE)")
-    if tags.get("GLOBATO_FUSION_VERSION") != str(FUSION_STATE_VERSION):
-        problems.append("FusionState version mismatch")
-    if src.count != len(FUSION_BANDS):
-        problems.append("band count mismatch")
-    if tuple(src.descriptions) != FUSION_BANDS:
-        problems.append("band schema mismatch")
-    if any(dtype != "float64" for dtype in src.dtypes):
-        problems.append("dtype mismatch (expected float64)")
-    return problems
-
-
-def side_stack_artifact_required(entry, artifact):
-    """Honor Stack QC's result for this output, or use the raw side-stack rule."""
-    required = entry.get("_stack_qc_required_outputs", {})
-    if artifact in required:
-        return required[artifact]
-    return bool((entry.get("artifacts") or {}).get("side-stack"))
 
 
 def validate_sidestack(path, grid, digest):

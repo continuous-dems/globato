@@ -569,7 +569,7 @@ def test_working_hooks_are_part_of_the_working_identity():
 
 
 @pytest.mark.parametrize("fine", [False, True], ids=["shared-grid", "fine-qc-grid"])
-def test_native_stack_qc_omits_empty_sources_in_strict_assembly(
+def test_native_stack_qc_publishes_empty_sources_for_strict_assembly(
     tmp_path, monkeypatch, fine
 ):
     from fetchez.recipe import Recipe
@@ -687,10 +687,25 @@ def test_native_stack_qc_omits_empty_sources_in_strict_assembly(
         entry = by_source[path]
         assert entry["url"] == path.as_uri()
         assert entry["status"] == 0
-        assert output_artifact not in entry["artifacts"]
         with rasterio.open(entry["artifacts"][input_artifact]) as ds:
             assert ds.tags()["GLOBATO_POINT_COUNT"] == "0"
             assert not ds.read(2).any()
+        # Stack QC publishes an ordinary empty FusionState on the DEM grid: the
+        # QC grid itself when it is the DEM grid, else a new empty one.
+        published = entry["artifacts"][output_artifact]
+        if not fine:
+            assert published == str(Path(entry["artifacts"][input_artifact]).resolve())
+        with (
+            rasterio.open(published) as ds,
+            rasterio.open(control[0][1]["artifacts"]["fusion-state"]) as dem,
+        ):
+            assert ds.tags()["GLOBATO_POINT_COUNT"] == "0"
+            assert (ds.width, ds.height, ds.transform) == (
+                dem.width,
+                dem.height,
+                dem.transform,
+            )
+            assert not ds.read().any()
     artifacts = by_source[unfiltered]["artifacts"]
     assert artifacts[output_artifact] == artifacts["side-stack"]
     for name in ("fusion-state", "multi_stack"):
@@ -712,9 +727,12 @@ def test_native_stack_qc_omits_empty_sources_in_strict_assembly(
         return sorted(record["source_id"] for record in manifest["sources"])
 
     assert len(provenance("control")) == 3
-    assert provenance("with-empty") == provenance("control")
+    # Empty sources still get (empty) mask bands, as unfiltered empty
+    # side-stacks already do; dropping those is left to a separate change.
+    assert set(provenance("control")) < set(provenance("with-empty"))
 
-    # A populated target remains required even if it only has a custom QC grid.
-    by_source[measured]["artifacts"].pop(output_artifact)
-    with pytest.raises(ValueError, match="Missing required"):
-        StackCombine._sources(observed, output_artifact, "error")
+    if not fine:
+        # A populated target with a side-stack still needs its QC output.
+        by_source[measured]["artifacts"].pop(output_artifact)
+        with pytest.raises(ValueError, match="Missing required"):
+            StackCombine._sources(observed, output_artifact, "error")

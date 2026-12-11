@@ -29,8 +29,7 @@ from fetchez.spatial import parse_increments
 from fetchez.utils import str2bool
 
 from ..sinks.multi_stack import MultiStackAccumulator, VALID_STRATEGIES
-from ..sinks.side_stack import fusion_state_schema_errors, side_stack_artifact_required
-from ..transforms.point_pixels import FUSION_BANDS
+from ..transforms.point_pixels import FUSION_BANDS, fusion_state_schema_errors
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +114,7 @@ class StackCombine(FetchHook):
             artifacts = entry.get("artifacts") or {}
             path = artifacts.get(artifact)
             if path is None:
-                if missing == "error" and side_stack_artifact_required(entry, artifact):
+                if missing == "error" and artifacts.get("side-stack"):
                     raise ValueError(
                         f"Missing required {artifact!r} artifact for entry {entry.get('dst_fn', '<unknown>')!r}"
                     )

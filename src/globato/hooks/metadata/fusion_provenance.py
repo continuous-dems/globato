@@ -29,7 +29,6 @@ from fetchez.hooks import FetchHook
 from fetchez.spatial import Region
 from fetchez.utils import str2bool
 from fetchez.entry import dataset_id
-from ..sinks.side_stack import side_stack_artifact_required
 from ..transforms.point_pixels import (
     FUSION_BAND_MAP,
     FUSION_BANDS,
@@ -201,10 +200,9 @@ class FusionProvenance(FetchHook):
             artifacts = entry.get("artifacts") or {}
             path = artifacts.get(self.source_artifact)
             if path is None:
-                # Match stack_combine's handling of intentional QC omissions.
-                if self.missing == "error" and side_stack_artifact_required(
-                    entry, self.source_artifact
-                ):
+                # As in stack_combine: an entry is missing its artifact only if
+                # it has a side-stack.
+                if self.missing == "error" and artifacts.get("side-stack"):
                     raise ValueError(
                         f"Missing {self.source_artifact!r} for {entry.get('dst_fn')!r}"
                     )

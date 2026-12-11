@@ -13,6 +13,8 @@ Original source grids and entry ownership are retained for provenance.
 
 import inspect
 import logging
+import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -22,12 +24,11 @@ from filelock import FileLock
 from pyproj import CRS
 
 from globato.hooks.metadata.provenance import source_id
-from globato.hooks.sinks.side_stack import (
-    SIDESTACK_DATATYPE,
-    SIDESTACK_HASH_TAG,
+from globato.hooks.sinks.side_stack import SIDESTACK_DATATYPE, SIDESTACK_HASH_TAG
+from globato.hooks.transforms.point_pixels import (
+    FUSION_BAND_MAP,
     fusion_state_schema_errors,
 )
-from globato.hooks.transforms.point_pixels import FUSION_BAND_MAP
 from . import io, processing
 from .context import WorkingSurface, cache_root_for
 from .grid import grid_offset
@@ -62,7 +63,7 @@ def _on_grid(ds, expected):
 def collect_sources(
     module, entries, root, artifact, expected, *, content_identity=False
 ):
-    """Inventory measured QC grids and return indices of verified empty grids."""
+    """Inventory measured QC grids; verified empty grids come back as (index, path)."""
     records, empty = [], []
     seen = set()
     for owner, entry in entries:
@@ -105,7 +106,7 @@ def collect_sources(
                         f"Stack QC {module.name}: {path} claims zero points "
                         "but its FusionState count band contains nonzero or invalid values"
                     )
-                empty.append(entry[INDEX])
+                empty.append((entry[INDEX], path))
                 continue
         sid = source_id(entry) + "|sidestack=" + tags[SIDESTACK_HASH_TAG]
         fp = io.fingerprint(path)
@@ -392,12 +393,83 @@ def write_accepted(rec, masks, target, signature, path):
     return path
 
 
+def write_empty(source, target, root):
+    """Write an empty FusionState on the DEM grid for a verified empty QC grid.
+
+    Keeps the source's tags (identity, provenance) and gives it its own hash,
+    so each empty source stays a distinct contribution. Sparse: no data blocks.
+    """
+    from globato.hooks.sinks.side_stack import SIDESTACK_CACHE_VERSION
+    from globato.hooks.transforms.point_pixels import (
+        FUSION_BANDS,
+        FUSION_STATE_VERSION,
+    )
+
+    with rasterio.open(source) as ds:
+        tags = ds.tags()
+    digest = io.digest(
+        [
+            tags[SIDESTACK_HASH_TAG],
+            list(target["transform"])[:6],
+            target["height"],
+            target["width"],
+            target["crs"].to_wkt(),
+        ]
+    )
+    path = Path(root) / "empty" / (digest[:24] + ".tif")
+    if path.is_file():
+        with rasterio.open(path) as ds:
+            if ds.tags().get(SIDESTACK_HASH_TAG) == digest:
+                return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(
+        prefix="." + path.stem + ".", suffix=".partial.tif", dir=path.parent
+    )
+    os.close(fd)
+    temporary = Path(temporary)
+    creation = dict(
+        driver="GTiff",
+        width=target["width"],
+        height=target["height"],
+        crs=target["crs"],
+        transform=target["transform"],
+        count=len(FUSION_BANDS),
+        dtype="float64",
+        nodata=None,
+        tiled=True,
+        blockxsize=256,
+        blockysize=256,
+        compress="lzw",
+        predictor=3,
+        sparse_ok=True,
+    )
+    try:
+        with rasterio.open(temporary, "w", **creation) as dst:
+            for name, index in FUSION_BAND_MAP.items():
+                dst.set_band_description(index, name)
+            dst.update_tags(
+                **{
+                    **tags,
+                    "GLOBATO_DATATYPE": SIDESTACK_DATATYPE,
+                    "GLOBATO_FUSION_VERSION": str(FUSION_STATE_VERSION),
+                    "GLOBATO_SIDESTACK_VERSION": str(SIDESTACK_CACHE_VERSION),
+                    "GLOBATO_POINT_COUNT": "0",
+                    SIDESTACK_HASH_TAG: digest,
+                }
+            )
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
+
+
 def prepare(qc, module, entries, *, references=(), joint=False):
     """Filter collected targets in place, with optional fixed references.
 
     Each entry with measurements gets its accepted measurements as a DEM-grid
-    side-stack in ``qc.output_artifact``. For verified empty grids, record the
-    intentional omission for strict assembly and provenance.
+    side-stack in ``qc.output_artifact``. Entries whose grid is verified empty
+    get an empty FusionState there, so assembly and provenance need no
+    knowledge of Stack QC.
     """
     from .resampling import nested_region, output_grid
 
@@ -472,16 +544,18 @@ def prepare(qc, module, entries, *, references=(), joint=False):
             raise ValueError(
                 "stack_qc: every target/reference needs a source grid; use matching stack_qc_grid modules/add_ref_modules"
             )
-    for group, omitted in ((entries, set(empty)), (references, set(ref_empty))):
-        for index, (_, entry) in enumerate(group):
-            entry.pop(INDEX, None)
-            if artifact in (entry.get("artifacts") or {}):
-                required = entry.setdefault("_stack_qc_required_outputs", {})
-                required[qc.output_artifact] = index not in omitted
-            else:
-                entry.get("_stack_qc_required_outputs", {}).pop(
-                    qc.output_artifact, None
-                )
+    # A verified empty grid is published as-is when it is already on the DEM
+    # grid, and otherwise as an empty FusionState on the DEM grid.
+    for group, omitted in ((entries, empty), (references, ref_empty)):
+        for index, path in omitted:
+            published = (
+                path if qc_stack is dem_stack else write_empty(path, target, root)
+            )
+            group[index][1].setdefault("artifacts", {})[qc.output_artifact] = str(
+                published
+            )
+    for _, entry in participants:
+        entry.pop(INDEX, None)
     if not records and not ref_records:
         logger.info("Stack QC %s: no measurements in this region", module.name)
         return entries
