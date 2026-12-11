@@ -12,6 +12,7 @@ from pathlib import Path
 import tempfile
 import numpy as np
 import rasterio
+import shapely
 from pyproj import Transformer
 from .selection import centre_selection, horizontal_crs
 
@@ -113,6 +114,8 @@ def mask_fusion_state(
         "MultiPolygon",
     ):
         raise ValueError("Keep geometry must be polygonal")
+    # Shapely 2.0 does not prepare contains_xy inputs automatically.
+    shapely.prepare(keep_geometry)
     source = Path(source).resolve(strict=True)
     output = Path(output).resolve()
     if source == output:
@@ -162,6 +165,8 @@ def mask_fusion_state(
                         win,
                         geometry_crs=geometry_crs,
                         transformer=transformer,
+                        # Validated empty cells have zero in every additive band.
+                        selected=valid,
                     )
                     removed = valid & ~keep
                     counts["before_cells"] += int(valid.sum())
