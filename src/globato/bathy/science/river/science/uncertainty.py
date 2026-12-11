@@ -560,6 +560,18 @@ def _river_backbone_support_components(
     ).to_numpy()
     offset_weight[(no_local_offset_anchor & ~hydraulic_unmeasured) | unsupported] = 0.0
 
+    # A softened backbone is a modeled trend, not direct measured-bed guidance.
+    guidance = (
+        pd.to_numeric(
+            frame.get("bed_trend_guidance_weight", pd.Series(1.0, index=frame.index)),
+            errors="coerce",
+        )
+        .fillna(0.0)
+        .to_numpy(dtype=float)
+    )
+    guidance = np.clip(guidance, 0.0, 1.0)
+    offset_weight = np.minimum(offset_weight, guidance)
+
     wse_nearest = pd.to_numeric(
         frame.get(
             "distance_to_nearest_wse_anchor_m", pd.Series(np.nan, index=frame.index)
@@ -649,6 +661,7 @@ def _river_backbone_support_components(
         direction_available & (effective_direction_factor < 1.0) & (combined > 0.0)
     )
     reason[weak_direction] = "hydraulic_direction_confidence_cap"
+    reason[guidance < 1.0] = "limited_local_bed_station_support"
 
     return {
         "wse": np.clip(wse_weight, 0.0, 1.0).astype(np.float32),

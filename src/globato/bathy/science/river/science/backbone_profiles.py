@@ -19,6 +19,15 @@ from globato.bathy.science.river.science.topology import (
     profile_group_key,
 )
 
+from globato.bathy.science.river.science.measurements import (
+    MIN_OBSERVED_BED_SEPARATION_M,
+)
+from globato.bathy.science.river.science.uncertainty import (
+    _local_support_distances,
+    _smooth_taper,
+)
+from globato.utils import pava_non_decreasing
+
 logger = logging.getLogger(__name__)
 _BACKBONE_MAX_DOWNSTREAM_RISE_PER_STEP_M = 0.25
 _MIN_COLLAPSED_STATION_COUNT = 3
@@ -232,7 +241,136 @@ def _bounded_residual_preserving_smooth(
     return out
 
 
-def fit_backbone_profiles(merged: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+def _local_bed_guidance_weight(
+    profile: pd.DataFrame,
+    station_m: np.ndarray,
+    *,
+    full_weight_radius_m: float,
+    zero_weight_distance_m: float,
+) -> np.ndarray:
+    """Require nearby corroborating stations for full modeled-bed guidance.
+
+    Distinct station positions are a spatial-support proxy, not independent
+    surveys or proof of bathymetric origin. Reuse the existing width-aware taper.
+    """
+    observed = pd.to_numeric(profile["observed_offset_m"], errors="coerce").to_numpy(
+        dtype=float
+    )
+    anchors = np.unique(station_m[np.isfinite(observed) & np.isfinite(station_m)])
+    second = np.full(station_m.shape, np.inf, dtype=float)
+    if anchors.size >= 2:
+        # Two closest anchors must be among the two neighbors on either side.
+        j = np.searchsorted(anchors, station_m)
+        neighbors = j[:, None] + np.array([-2, -1, 0, 1])
+        valid = (neighbors >= 0) & (neighbors < anchors.size)
+        distances = np.where(
+            valid,
+            np.abs(
+                anchors[np.clip(neighbors, 0, anchors.size - 1)] - station_m[:, None]
+            ),
+            np.inf,
+        )
+        second = np.partition(distances, 1, axis=1)[:, 1]
+    full, zero, _ = _local_support_distances(
+        profile,
+        full_weight_radius_m=full_weight_radius_m,
+        zero_weight_distance_m=zero_weight_distance_m,
+    )
+    return _smooth_taper(second, full_weight_radius_m=full, zero_weight_distance_m=zero)
+
+
+def _apply_longitudinal_bed_trend(
+    profile: gpd.GeoDataFrame,
+    station_m: np.ndarray,
+    bed: np.ndarray,
+    *,
+    full_weight_radius_m: float,
+    zero_weight_distance_m: float,
+    reference_slope: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Blend interior unsupported bed guidance toward a non-increasing broad trend.
+
+    Retain guidance where nearby depth stations corroborate it. Interpolate between
+    the centers of pooled isotonic blocks instead of imposing stepwise plateaus.
+    A wholly pooled profile has no inferred gradient; do not invent one.
+    """
+    guidance = _local_bed_guidance_weight(
+        profile,
+        station_m,
+        full_weight_radius_m=full_weight_radius_m,
+        zero_weight_distance_m=zero_weight_distance_m,
+    )
+    # A broad bed trend is an interpolation constraint, not an upstream
+    # extrapolation model. Fit only within the accepted depth-control extent
+    # of this canonical profile; retain the existing WSE-minus-depth model
+    # in its tails and in profiles without two distinct depth controls.
+    observed = pd.to_numeric(profile["observed_offset_m"], errors="coerce").to_numpy(
+        dtype=float
+    )
+    valid = np.isfinite(station_m) & np.isfinite(bed)
+    anchors = np.unique(station_m[valid & np.isfinite(observed)])
+    if anchors.size < 2:
+        return bed.copy(), np.ones_like(bed)
+    valid &= (station_m >= anchors[0]) & (station_m <= anchors[-1])
+    if np.count_nonzero(valid) < 3:
+        return bed.copy(), np.ones_like(bed)
+    pos = np.flatnonzero(valid)
+    pos = pos[np.argsort(station_m[pos], kind="mergesort")]
+    station = station_m[pos]
+    # Collapse coincident stations before fitting a single-valued spatial trend.
+    unique, inverse, counts = np.unique(
+        station, return_inverse=True, return_counts=True
+    )
+    if unique.size < 3:
+        return bed.copy(), np.ones_like(bed)
+    averaged = np.bincount(inverse, weights=bed[pos]) / counts
+    # Fit the residual relative to the existing broad WSE slope.
+    # This experimental prior avoids an arbitrary positive minimum gradient.
+    gradient = min(0.0, float(reference_slope)) if np.isfinite(reference_slope) else 0.0
+    fit = -pava_non_decreasing(-(averaged - gradient * (unique - unique[0])))
+    starts = np.r_[0, np.flatnonzero(np.diff(fit) != 0.0) + 1]
+    ends = np.r_[starts[1:] - 1, unique.size - 1]
+    centers = (unique[starts] + unique[ends]) / 2.0
+    if centers.size > 1:
+        centers[0], centers[-1] = unique[0], unique[-1]
+    trend = np.interp(station, centers, fit[starts]) + gradient * (station - unique[0])
+
+    # Keep observations in the stack and depth-control records. Only soften
+    # their influence on the modeled backbone, including at isolated anchors.
+    # Fade the correction to zero at both measured-extent boundaries.
+    # Reuse the existing width-aware full-support radius; no new tuning knob.
+    full, _, _ = _local_support_distances(
+        profile,
+        full_weight_radius_m=full_weight_radius_m,
+        zero_weight_distance_m=zero_weight_distance_m,
+    )
+    edge_distance = np.maximum(
+        0.0, np.minimum(station_m - anchors[0], anchors[-1] - station_m)
+    )
+    envelope = 1.0 - _smooth_taper(
+        edge_distance,
+        full_weight_radius_m=0.0,
+        zero_weight_distance_m=full,
+    )
+    guidance = 1.0 - (1.0 - guidance) * envelope
+    influence = 1.0 - guidance
+    wse = pd.to_numeric(profile["wse_proxy_z_m"], errors="coerce").to_numpy(dtype=float)
+    target = np.minimum(trend, wse[pos] - MIN_OBSERVED_BED_SEPARATION_M)
+    out = bed.copy()
+    change = (influence[pos] > 0.0) & np.isfinite(target)
+    p = pos[change]
+    out[p] = bed[p] + influence[p] * (target[change] - bed[p])
+    guidance[pos[~np.isfinite(target)]] = 1.0
+    guidance[~valid] = 1.0
+    return out, guidance
+
+
+def fit_backbone_profiles(
+    merged: gpd.GeoDataFrame,
+    *,
+    full_weight_radius_m: float = 200.0,
+    zero_weight_distance_m: float = 800.0,
+) -> gpd.GeoDataFrame:
     """Fit each canonical bed profile without workflow or publication state."""
     out = merged.copy()
     if "station_downstream_m" not in out.columns:
@@ -244,6 +382,7 @@ def fit_backbone_profiles(merged: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     out["downstream_order_sign"] = np.nan
     out["wse_station_slope_m_per_m"] = np.nan
     out["bed_backbone_z_m"] = np.nan
+    out["bed_trend_guidance_weight"] = 1.0
 
     keys = profile_group_key(out)
     for _, indexes in keys.groupby(keys).groups.items():
@@ -292,14 +431,22 @@ def fit_backbone_profiles(merged: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
         out.loc[profile.index, "station_downstream_m"] = downstream_station
         out.loc[profile.index, "downstream_order_sign"] = 1
         out.loc[profile.index, "wse_station_slope_m_per_m"] = wse_slope
-        out.loc[profile.index, "bed_backbone_z_m"] = (
-            _bounded_residual_preserving_smooth(
-                station_m=downstream_station,
-                raw_backbone_z_m=raw,
-                support_class=support,
-                group_key=group_key,
-            )
+        bed = _bounded_residual_preserving_smooth(
+            station_m=downstream_station,
+            raw_backbone_z_m=raw,
+            support_class=support,
+            group_key=group_key,
         )
+        adjusted, guidance = _apply_longitudinal_bed_trend(
+            profile,
+            downstream_station,
+            bed,
+            full_weight_radius_m=full_weight_radius_m,
+            zero_weight_distance_m=zero_weight_distance_m,
+            reference_slope=wse_slope if wse_slope is not None else 0.0,
+        )
+        out.loc[profile.index, "bed_backbone_z_m"] = adjusted
+        out.loc[profile.index, "bed_trend_guidance_weight"] = guidance
     return gpd.GeoDataFrame(out, geometry="geometry", crs=merged.crs)
 
 
