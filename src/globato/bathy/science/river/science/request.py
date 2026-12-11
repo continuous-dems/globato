@@ -35,6 +35,7 @@ class RiverRunRequest:
     canonical_source_domain: Any | None = None
     exclude_measured_from_source: bool = True
     source_connected_water_mask: Path | None = None
+    bed_osm_topology: Path | None = None
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -47,6 +48,7 @@ class RiverRunRequest:
             "estuary_transition_mask",
             "source_permission_mask",
             "source_connected_water_mask",
+            "bed_osm_topology",
         ):
             value = getattr(self, field_name)
             if value is None:

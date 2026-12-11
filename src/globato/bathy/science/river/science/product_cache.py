@@ -24,6 +24,7 @@ from globato.bathy.science.river.science.river_context import RiverWorkflowConte
 from globato.bathy.science.shared.identity import (
     RIVER_SCIENTIFIC_PRODUCTS,
     canonical_fingerprint,
+    stable_file_content_identity,
     stable_raster_data_science_identity,
     stable_raster_mask_science_identity,
 )
@@ -368,6 +369,9 @@ def resolve_canonical_source_signature(cfg: Any) -> CanonicalSourceSignature:
                 else None,
                 mask=True,
             ),
+            "bed_osm_topology": stable_file_content_identity(cfg.bed_osm_topology)
+            if cfg.bed_osm_topology is not None
+            else None,
             "connected_water_mask": _raster_source_identity(
                 cfg.source_connected_water_mask, mask=True
             ),

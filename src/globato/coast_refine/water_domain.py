@@ -20,9 +20,17 @@ WATER_CLASSES = frozenset(CLASSES) - LAND_CLASSES
 RIVER_CLASSES = frozenset(("river", "estuary"))
 
 
-def topology_class_grids(path, shape, transform, crs, *class_groups):
+def topology_class_grids(path, shape, transform, crs, *class_groups, reproject=False):
     """Rasterize explicit class groups; neither resolve overlap nor infer water."""
     g = pyogrio.read_dataframe(path)
+    if (
+        reproject
+        and g.crs is not None
+        and crs is not None
+        and rasterio.crs.CRS.from_user_input(g.crs)
+        != rasterio.crs.CRS.from_user_input(crs)
+    ):
+        g = g.to_crs(crs)
     if (
         g.crs is None
         or crs is None

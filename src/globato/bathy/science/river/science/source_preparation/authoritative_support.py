@@ -120,6 +120,7 @@ def materialize_prepared_authoritative_measurements(
     bed_output: Path,
     bed_domain_mask: Path,
     connected_water_mask: Path | None = None,
+    bed_osm_topology: Path | None = None,
     logger: logging.Logger | None = None,
 ) -> None:
     """Align measurements for bank support and eligible bed observations."""
@@ -254,6 +255,24 @@ def materialize_prepared_authoritative_measurements(
         # all-measurement view for bank WSE and preservation of measured cells.
         bed = np.ma.filled(src_ds.read(1, masked=True).astype("float32"), np.nan)
         donor_ok = _valid_mask(bed) & read_water_domain(bed_domain_mask, src_ds)
+        if bed_osm_topology is not None:
+            from globato.coast_refine.water_domain import (
+                LAND_CLASSES,
+                WATER_CLASSES,
+                topology_class_grids,
+            )
+
+            land, water, excluded = topology_class_grids(
+                bed_osm_topology,
+                src_ds.shape,
+                src_ds.transform,
+                src_crs,
+                LAND_CLASSES,
+                WATER_CLASSES,
+                {"ocean", "estuary"},
+                reproject=True,
+            )
+            donor_ok &= water & ~(land | excluded)
         if connected_water_mask is not None:
             donor_ok &= read_water_domain(connected_water_mask, src_ds)
         if measured_mask_path is not None:

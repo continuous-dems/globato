@@ -626,8 +626,14 @@ def test_automatic_domain_and_resume(tmp_path, coastal, local_nhd):
         )
         import pandas as pd
 
+        mapped_estuary = gpd.GeoDataFrame(
+            {"class": ["estuary"]},
+            geometry=[box(east - 240, south, east - 100, north)],
+            crs=channel.crs,
+        )
         channel = gpd.GeoDataFrame(
-            pd.concat([channel, ocean], ignore_index=True), crs=channel.crs
+            pd.concat([channel, ocean, mapped_estuary], ignore_index=True),
+            crs=channel.crs,
         )
     channel = channel.to_crs(4326 if coastal else 4269)
     channel.to_file(tmp_path / "osm.geojson")
@@ -658,9 +664,10 @@ def test_automatic_domain_and_resume(tmp_path, coastal, local_nhd):
     report = json.loads((options["out_dir"] / "prepared_run.json").read_text())
     assert report["status"] == "ready"
     receipts = report["output_receipts"]
-    for key in ("estuary_clip_mask", "estuary_transition_mask"):
-        with rasterio.open(receipts[key]["path"]) as ds:
-            assert not ds.read(1).any()
+    with rasterio.open(receipts["estuary_clip_mask"]["path"]) as ds:
+        assert bool(ds.read(1).any()) == coastal
+    with rasterio.open(receipts["estuary_transition_mask"]["path"]) as ds:
+        assert not ds.read(1).any()
     with rasterio.open(receipts["marine_water_mask"]["path"]) as ds:
         assert bool(ds.read(1).any()) == coastal
     with rasterio.open(receipts["river_domain_mask"]["path"]) as domain_ds:
@@ -684,6 +691,10 @@ def test_automatic_domain_and_resume(tmp_path, coastal, local_nhd):
         assert not np.any(published & ~domain)
         assert not np.any(published & ~connected)
         assert not np.any(published & marine)
+        assert not np.any(
+            published
+            & _sample_binary_mask(receipts["estuary_clip_mask"]["path"], support)
+        )
     assert run_prepared(**options, resume=True) == report
     receipt_path = options["out_dir"] / "prepared_run.json"
     missing = {
@@ -696,3 +707,85 @@ def test_automatic_domain_and_resume(tmp_path, coastal, local_nhd):
     (options["out_dir"] / "domain" / "marine_water.tif").unlink()
     with pytest.raises(FileNotFoundError, match="publication_input_missing"):
         run_prepared(**options, resume=True)
+
+
+def test_coastal_channel_requires_boundary(tmp_path):
+    from globato.bathy.science.shared.prepared import run_prepared
+
+    request = _write_reach_inputs(tmp_path)
+    config = json.loads(request.read_text())
+    channel = gpd.read_file(tmp_path / "network.gpkg", layer="nhdarea_clip")
+    west, south, east, north = channel.total_bounds
+    topology = gpd.GeoDataFrame(
+        {"class": ["river", "ocean"]},
+        geometry=[channel.geometry.iloc[0], box(east - 100, south, east + 50, north)],
+        crs=channel.crs,
+    )
+    topology.to_crs(4326).to_file(tmp_path / "osm.geojson")
+    for field in ("river_domain_mask", "permission_mask", "connected_water_mask"):
+        del config[field]
+    config.update(
+        osm_topology="osm.geojson", osm_resolution=0.00005, osm_margin_cells=3
+    )
+    request.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="no confirmed inland boundary"):
+        run_prepared(
+            inputs_file=request, out_dir=tmp_path / "out", cache_root=tmp_path / "cache"
+        )
+
+
+def test_successful_estuary_cut_excludes_all_explicit_ocean(tmp_path):
+    from globato.bathy.science.shared.coastal_domain import read_water_domain
+    from globato.bathy.science.shared.prepared import run_prepared
+
+    request = _write_reach_inputs(tmp_path)
+    config = json.loads(request.read_text())
+    network = tmp_path / "network.gpkg"
+    flows = gpd.read_file(network, layer="graph_edges")
+    west, south = 325000, 4745000
+    y = south + 405
+    flows.geometry = [LineString([(west + 105, y), (west + 4695, y)])]
+    for field in ("station_downstream_to_m", "distance_to_outlet_from_m", "length_m"):
+        flows[field] = float(flows.length.iloc[0])
+    flows.to_file(network, layer="graph_edges")
+    channel = box(west + 95, y - 40, west + 4705, y + 40).union(
+        box(west + 3000, y - 200, west + 4705, y + 200)
+    )
+    polygons = gpd.GeoDataFrame({"ftype": [460]}, geometry=[channel], crs=32619)
+    for layer in ("nhdarea_clip", "nhdarea_aoi"):
+        polygons.to_file(network, layer=layer)
+    # Open-water tags occur both above the width transition and near the outlet.
+    geometry = [
+        channel,
+        box(west + 400, y - 38, west + 630, y + 38),
+        box(west + 4500, y - 200, west + 4750, y + 200),
+    ]
+    gpd.GeoDataFrame(
+        {"class": ["river", "ocean", "ocean"]}, geometry=geometry, crs=32619
+    ).to_crs(4326).to_file(tmp_path / "osm.geojson")
+    bounds = Transformer.from_crs(32619, 4326, always_xy=True).transform_bounds(
+        west + 30, south + 180, west + 4770, south + 630
+    )
+    aoi = "/".join(f"{bounds[i]:.10f}" for i in (0, 2, 1, 3))
+    for field in ("river_domain_mask", "permission_mask", "connected_water_mask"):
+        del config[field]
+    config.update(
+        aoi=aoi,
+        source_aoi=aoi,
+        solve_domain=aoi,
+        osm_topology="osm.geojson",
+        osm_resolution=0.00005,
+        osm_margin_cells=5,
+    )
+    request.write_text(json.dumps(config))
+    result = run_prepared(
+        inputs_file=request, out_dir=tmp_path / "out", cache_root=tmp_path / "cache"
+    )
+    assert result["status"] == "ready"
+    receipts = result["output_receipts"]
+    with rasterio.open(receipts["estuary_clip_mask"]["path"]) as clip:
+        assert np.count_nonzero(clip.read(1)) > 1000
+    with rasterio.open(receipts["support"]["path"]) as support:
+        marine = read_water_domain(receipts["marine_water_mask"]["path"], support)
+        assert marine.any()
+        assert not np.any((support.read(1) == 1) & marine)

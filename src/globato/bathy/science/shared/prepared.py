@@ -29,7 +29,7 @@ from globato.bathy.science.shared.spatial import aoi_contains
 
 PREPARED_EXECUTION_VERSION = "1"
 NHD_NETWORK_PREPARATION_VERSION = "2"
-RIVER_DOMAIN_PREPARATION_VERSION = "1"
+RIVER_DOMAIN_PREPARATION_VERSION = "2"
 
 # Earlier prepared requests copied these settings from the acquisition workflow.
 _LEGACY_ACQUISITION_KEYS = {
@@ -168,6 +168,9 @@ def _river(config: dict, *, root: Path, output: Path, cache: Path):
         exclude_measured_from_source=config.get("exclude_measured_from_source", True),
         source_connected_water_mask=masks.get("connected_water_mask"),
         canonical_source_domain=domain,
+        bed_osm_topology=(
+            _file(config["osm_topology"], root) if config.get("osm_topology") else None
+        ),
     )
     return execute_river_application(request=request, log=log)
 

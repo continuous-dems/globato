@@ -192,10 +192,12 @@ uses `working_crs` and `resolution_m` on the outward-aligned source bounds.
    is an error, not an inland fallback. A bypass around the cut is not
    a successful partition.
 4. Intersect the remaining channel with the selected explicit OSM water.
-   If there is no confident estuary head, keep the eligible channel but
-   exclude explicitly marine cells; the clip and transition masks are empty.
-   This supports inland rivers and coastal channels without a detected head.
-   Use prepared masks if the geometric rule is inappropriate for a site.
+   Exclude mapped estuary and ocean even if a geometric cut succeeds.
+   Automatic coastal preparation requires either a geometric partition or
+   mapped estuary in the channel. Supply verified prepared inland masks when
+   the coastal boundary is unresolved. Inland channels need no coastal cut.
+   River also screens bed observations against classified water polygons on
+   the measured grid.
    If no explicit wet component touches the NHD channel, or no eligible
    cells remain, the request fails with an error. In coastal mode, an OSM
    coverage gap can also exclude disconnected upstream wet components.

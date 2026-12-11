@@ -216,11 +216,28 @@ def build_river_domain_masks(
     estuary, transition = automatic_estuary_masks(
         channel, network, transform=transform, target_crs=crs, outlet_seed=marine
     )
-    eligible = channel & ~estuary & connected
-    if not np.any(estuary):
-        # No confident estuary is not an error (e.g. an inland river).
-        # Do not model explicitly marine cells in this fallback.
-        eligible &= ~marine
+    # Explicit class boundaries apply even when the geometric cut succeeds.
+    # Rasterize them directly at working resolution before excluding cells.
+    explicit_estuary, explicit_ocean = topology_class_grids(
+        topology,
+        (height, width),
+        transform,
+        crs,
+        {"estuary"},
+        {"ocean"},
+        reproject=True,
+    )
+    mapped_estuary = explicit_estuary & connected & channel
+    if not np.any(estuary | mapped_estuary):
+        with rasterio.open(paths["marine_water_mask"]) as ocean_ds:
+            if np.any(ocean_ds.read(1)):
+                raise ValueError(
+                    "River coastal domain has no confirmed inland boundary; supply prepared inland masks"
+                )
+    estuary |= mapped_estuary
+    marine |= explicit_ocean
+    transition &= ~(estuary | marine)
+    eligible = channel & connected & ~(estuary | marine)
     if not np.any(eligible):
         raise ValueError(
             "No explicitly wet cells remain in the River domain "
