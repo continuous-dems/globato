@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -196,7 +197,6 @@ class FusionProvenance(FetchHook):
         """Match stack_combine's path deduplication and preserve source metadata."""
         selected = []
         seen_paths = set()
-        seen_ids = set()
         for mod, entry in entries:
             artifacts = entry.get("artifacts") or {}
             path = artifacts.get(self.source_artifact)
@@ -215,17 +215,35 @@ class FusionProvenance(FetchHook):
                 continue
 
             seen_paths.add(path)
-            # sid = str(source_id(entry))
-            sid = str(dataset_id(entry))
+            selected.append((mod, entry, path, dataset_id(entry)))
+
+        # One file can supply several independently processed side-stacks.
+        # Use the selected artifact's identity for shared dataset IDs.
+        counts = Counter(sid for _, _, _, sid in selected)
+        resolved = []
+        seen_ids = set()
+        for mod, entry, path, sid in selected:
+            if counts[sid] > 1:
+                with rasterio.open(path) as src:
+                    tags = src.tags()
+                digest = tags.get("GLOBATO_QC_HASH") or tags.get(
+                    "GLOBATO_SIDESTACK_HASH"
+                )
+                if not digest:
+                    raise ValueError(
+                        f"Distinct artifacts for {sid!r} lack a contribution identity "
+                        f"on {path!r}"
+                    )
+                sid = dataset_id(entry, side_stack=digest)
+
             if sid in seen_ids:
                 raise ValueError(
-                    f"Two distinct selected artifacts share source ID {sid!r}; "
-                    "needs an explicit contribution identity"
+                    f"Two distinct selected artifacts share contribution identity {sid!r}"
                 )
 
             seen_ids.add(sid)
-            selected.append((mod, entry, path, sid))
-        return selected
+            resolved.append((mod, entry, path, sid))
+        return resolved
 
     def _fusion_path(self, entries):
         paths = {
