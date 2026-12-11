@@ -30,7 +30,7 @@ from globato.bathy.science.river.science.source_preparation.canonical_sources im
 class CanonicalSourceContext:
     """Inputs used only while selecting/caching the canonical river network."""
 
-    cfg: Any
+    cache_root: Path
     export_aoi: str
     seed_aoi: str
     projected_crs: str
@@ -52,8 +52,11 @@ class CanonicalSourceDomain:
 
 
 def prepare_canonical_source_domain(
-    cfg: Any,
     *,
+    derived_cache_root: Path,
+    cache_root: Path,
+    canonical_seed_aoi: str | None,
+    active_raster_halo_km: float,
     source_domain_aoi: str,
     export_aoi: str,
     explicit_raster_solve_aoi: str | None,
@@ -64,16 +67,16 @@ def prepare_canonical_source_domain(
 ) -> CanonicalSourceDomain:
     """Resolve the connected network and the dense active raster AOI once."""
 
-    seed_aoi = select_canonical_seed_aoi(str(export_aoi), cfg)
+    seed_aoi = select_canonical_seed_aoi(str(export_aoi), canonical_seed_aoi)
     logger.info(
         "[RIVER][WORKFLOW] Canonical solve seed: seed_aoi=%s export_aoi=%s source_domain_aoi=%s",
         seed_aoi,
         export_aoi,
         source_domain_aoi,
     )
-    temp_root = ensure_dir(Path(cfg.derived_cache_root) / "river_source_preparation")
+    temp_root = ensure_dir(Path(derived_cache_root) / "river_source_preparation")
     context = CanonicalSourceContext(
-        cfg=cfg,
+        cache_root=cache_root,
         export_aoi=str(export_aoi),
         seed_aoi=str(seed_aoi),
         projected_crs=str(projected_crs),
@@ -89,7 +92,7 @@ def prepare_canonical_source_domain(
         export_aoi=str(export_aoi),
         source_domain_aoi=str(source_domain_aoi),
         explicit_raster_solve_aoi=explicit_raster_solve_aoi,
-        cfg=cfg,
+        active_raster_halo_km=active_raster_halo_km,
     )
     logger.info(
         "[RIVER][WORKFLOW] Raster solve AOI: raster_aoi=%s canonical_aoi=%s export_aoi=%s",

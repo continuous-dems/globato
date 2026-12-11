@@ -2,8 +2,9 @@
 
 Use `globato river-source` to estimate riverbed elevations from an existing
 measured raster, local NHD layers or a prepared hydrographic network, and
-prepared masks. The command runs offline and publishes a modeled source for
-use in a separate DEM recipe. Prepare the masks and vertical datum first.
+prepared masks or local classified OSM topology. The command runs offline and
+publishes a modeled source for use in a separate DEM recipe. Prepare the
+measured vertical datum first.
 
 ```bash
 globato river-source river_inputs.json --out-dir river_run --cache-root ./cache
@@ -22,7 +23,7 @@ The request is a JSON object with `"schema": "BathyPreparedInputs/v1"` and
 | `measured_values` | Georeferenced measured bed and bank elevations in metres with explicit vertical-reference metadata. Use a finalized measured MultiStack or a prepared elevation raster with an optional second band named `model_weight`. |
 | `protected_mask` | Measured support mask. A value of 1 makes a valid measured cell eligible as a model control. Required for a prepared elevation raster and optional for a finalized MultiStack. |
 | `network` | Prepared River GeoPackage. Omit it when supplying local NHD inputs (see below). |
-| `river_domain_mask`, `permission_mask` | River solve domain and permitted publication area. A value of 1 allows use. |
+| `river_domain_mask`, `permission_mask` | River solve domain and permitted publication area. A value of 1 allows use. Omit both when supplying local `osm_topology`. |
 | `aoi`, `source_aoi` | Export and prepared source bounds in west/east/south/north order, in geographic degrees separated by slashes. |
 | `working_crs`, `resolution_m`, `vertical_epsg` | Projected metre grid, positive resolution in metres, and matching vertical datum. The default datum is NAVD88 (5703). |
 | `solve_domain`, `seed_aoi` | Optional explicit solve bounds and network selection area. |
@@ -69,9 +70,9 @@ source contribution weight independently in the DEM recipe.
 
 The command accepts either an existing `network` GeoPackage or local NHD
 flowlines and areas. To use local data, replace `network` with the following
-fields in your existing request. The measured input and both required domain
-masks are still supplied as described above. This is a request fragment, not
-a complete request.
+fields in your existing request. The measured input and either prepared
+masks or local OSM topology are still required. This is a request fragment,
+not a complete request.
 
 ```json
 {
@@ -138,9 +139,90 @@ used in profile fitting. `reach_id`, `source_levelpath_id` and the source-node
 presence flags retain source identity and provenance.
 
 The existing solver selects the canonical modeling network from these
-layers, then uses the measured raster and prepared masks. Network
-preparation does not download data, prepare OSM or estuary masks, estimate
+layers, then uses the measured raster and either prepared or automatically
+generated masks. Network preparation itself does not download data, estimate
 riverbed elevations, or integrate them into a DEM.
+
+## Prepare modeling masks from local OSM topology
+
+Instead of the four prepared domain fields (`river_domain_mask`,
+`permission_mask`, `connected_water_mask`, `estuary_transition_mask`), supply
+these fields in the same request. Either a prepared network or local NHD
+inputs can be used. No Coast Mask hook or online acquisition is required.
+
+```json
+{
+  "osm_topology": "osm_barrier.geojson",
+  "osm_resolution": 0.00008983111749910169,
+  "osm_margin_cells": 72
+}
+```
+
+| Field | Requirement |
+| --- | --- |
+| `osm_topology` | Local GeoJSON containing valid classified OSM polygons, in EPSG:4326 or EPSG:4269. Use the `class` attribute from the topology output of `osm_landmask`, not a binary coastline. |
+| `osm_resolution` | Positive geographic raster increment in degrees. |
+| `osm_margin_cells` | Nonnegative integer number of cells surrounding `source_aoi` on the geographic water grid. Supply sufficient coverage for the river-to-ocean connection if present. |
+
+The example grid reproduces the historical Merrimack experiment; it is not
+an accuracy requirement or universal resolution. The projected River mask
+uses `working_crs` and `resolution_m` on the outward-aligned source bounds.
+
+1. Rasterize explicit water and land. Where classes overlap, land wins.
+   Unknown cells remain excluded. Keep four-connected water components that
+   touch the selected NHD channel. If any such component also contains
+   explicit ocean, retain the coastal-connected components only. Otherwise
+   use the channel-associated inland components; detached ocean does not
+   force a coastal interpretation. These are raster connectivity decisions,
+   not a guarantee of real hydraulic connectivity.
+2. Rasterize the canonical NHD Stream/River polygons. On coastal systems,
+   evaluate the outlet mainstem width using twice the distance to the nearest
+   outside-channel cell, sampled along the flowline. The outlet sample must
+   be within 200 m of marine evidence plus half a raster-cell diagonal.
+3. Locate the first sustained widening to at least three times the upstream
+   reference width. The reference is the median of the upstream half of the
+   smoothed profile (500 m running-median window). Require at least 500 m
+   of profile on each side and persistent downstream widening. Cut across
+   the channel normal to the local mainstem and identify the downstream
+   eight-connected component. Remove that estuary component and mark
+   remaining channel cells within 500 m of it (straight-line raster
+   distance, not along-stream distance) for the bank-support calculation.
+   These are geometric heuristics, not measured tidal limits. A detected
+   cut that cannot split the original outlet-connected channel component
+   is an error, not an inland fallback. A bypass around the cut is not
+   a successful partition.
+4. Intersect the remaining channel with the selected explicit OSM water.
+   Exclude mapped estuary and ocean even if a geometric cut succeeds.
+   Automatic coastal preparation requires either a geometric partition or
+   mapped estuary in the channel. Supply verified prepared inland masks when
+   the coastal boundary is unresolved. Inland channels need no coastal cut.
+   River also screens bed observations against classified water polygons on
+   the measured grid.
+   If no explicit wet component touches the NHD channel, or no eligible
+   cells remain, the request fails with an error. In coastal mode, an OSM
+   coverage gap can also exclude disconnected upstream wet components.
+   The generated River mask is also the permission mask; measured overlap
+   remains controlled by `exclude_measured_from_source`.
+
+The two input choices are independent: prepared network or local NHD;
+prepared masks or local OSM topology. Do not combine OSM settings with
+prepared masks in one request. All paths may be relative to the request.
+
+No elevation measurements, River fitting parameters, or DEM weights are
+changed by this preparation. The ordinary interpolation barrier is unchanged.
+
+The generated files have two different grid contracts:
+
+| Mask | Grid and meaning |
+| --- | --- |
+| `osm_connected_water.tif` | Geographic OSM grid; selected explicitly wet components. |
+| `marine_water.tif` | Geographic OSM grid; explicit ocean cells within those components, not the entire ocean-connected river. |
+| `river_domain.tif` | Projected River grid; eligible NHD channel cells after water and estuary screening. |
+| `estuary_clip_mask.tif` | Projected River grid; downstream channel component excluded by the geometric cut. |
+| `estuary_transition_mask.tif` | Projected River grid; remaining channel within 500 m of the clipped component, before OSM screening. |
+
+All five masks use binary values (1 denotes membership). The generated
+river domain limits both guidance and publication; it does not assign weights.
 
 ## Scientific stages
 
@@ -170,6 +252,7 @@ riverbed elevations, or integrate them into a DEM.
 | `sources/river/river_source.json` | Modeled-source role, grid, vertical datum, supported cell count, raster filenames and checksums, and model provenance. |
 | `prepared_run.json` | Input and output receipts, result status, stage summaries, and paths to diagnostics. |
 | `network.gpkg` | Generated only for the local NHD input route; inspect its three layers in a GIS. |
+| `domain/` | Automatic masks: `osm_connected_water.tif`, `marine_water.tif`, `river_domain.tif`, `estuary_clip_mask.tif`, `estuary_transition_mask.tif`. |
 
 Use the existing `local_fs`, raster reader, and `side_stack` tools to load the
 modeled elevation in a DEM recipe. Align it to the receiving grid and datum
@@ -182,7 +265,8 @@ Start with an empty output directory. With a fresh output directory, River can
 reuse compatible intermediate scientific products from `--cache-root` and
 export again. With the same output directory, `--resume` verifies the input
 identity, model and domain versions, and the elevation, support, and source
-record receipts (including the generated network for local NHD inputs) before
+record receipts (including the generated network and automatic domain masks
+when requested) before
 reusing a successful publication. Use a fresh output
 directory when the inputs or versions change or an output receipt is missing.
 A request with no applicable River support exits successfully with

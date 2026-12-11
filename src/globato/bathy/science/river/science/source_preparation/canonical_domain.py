@@ -103,15 +103,14 @@ def active_raster_solve_aoi_for_export(
     export_aoi: str,
     source_domain_aoi: str | None,
     explicit_raster_solve_aoi: str | None,
-    cfg: Any | None = None,
+    active_raster_halo_km: float = 1.0,
 ) -> str:
     """Return the dense raster AOI: export AOI plus the configured halo."""
     export_aoi = str(export_aoi)
     if explicit_raster_solve_aoi:
         return str(explicit_raster_solve_aoi)
 
-    halo_km = float(getattr(getattr(cfg, "river", None), "active_raster_halo_km", 1.0))
-    active = _expand_aoi(export_aoi, halo_km)
+    active = _expand_aoi(export_aoi, float(active_raster_halo_km))
     if source_domain_aoi and aoi_contains(str(source_domain_aoi), export_aoi):
         active = _clip_aoi_to_container(
             active, str(source_domain_aoi), must_contain=export_aoi
@@ -121,11 +120,12 @@ def active_raster_solve_aoi_for_export(
     return active
 
 
-def select_canonical_seed_aoi(export_aoi: str, cfg: Any | None = None) -> str:
+def select_canonical_seed_aoi(
+    export_aoi: str, canonical_seed_aoi: str | None = None
+) -> str:
     """Use one explicit seed override when supplied; otherwise seed from export."""
 
-    explicit = getattr(cfg, "canonical_seed_aoi", None)
-    return str(explicit or export_aoi)
+    return str(canonical_seed_aoi or export_aoi)
 
 
 def _source_network(ctx: Any) -> Path:
@@ -160,7 +160,8 @@ def _nhdarea_supported_mask(frame: gpd.GeoDataFrame) -> pd.Series:
     return numeric.fillna(0).astype(int).ne(0)
 
 
-def _nhdarea_supported_reaches(frame: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+def nhdarea_supported_reaches(frame: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """Select only reaches with explicit modeled-channel ownership."""
     return frame.loc[_nhdarea_supported_mask(frame)].copy()
 
 
@@ -339,7 +340,7 @@ def _canonical_polygons(
     # The canonical flow layer may include topology-only NHD reaches that connect
     # modeled Stream/River reaches through an areal waterbody/artificial path.
     # Only explicitly NHDArea-supported reaches own 2-D channel polygons.
-    modeled = _nhdarea_supported_reaches(selected)
+    modeled = nhdarea_supported_reaches(selected)
     if modeled.empty:
         raise RuntimeError("canonical_river_system_has_no_nhdarea_supported_reaches")
     association = associate_flows_to_nhdarea(modeled, stream_river)
@@ -390,7 +391,7 @@ def build_canonical_river_solve_domain(ctx: Any) -> CanonicalRiverSolveDomainRes
     lines = lines.copy()
     lines["_rowid"] = range(len(lines))
 
-    modeled_lines = _nhdarea_supported_reaches(lines)
+    modeled_lines = nhdarea_supported_reaches(lines)
     export_geom = _aoi_geometry(export_aoi, lines.crs)
     export_reaches = modeled_lines[
         modeled_lines.geometry.intersects(export_geom)
@@ -417,7 +418,7 @@ def build_canonical_river_solve_domain(ctx: Any) -> CanonicalRiverSolveDomainRes
     # AOI remains authoritative for applicability: a topology-only connector
     # touching the AOI is not enough; the selected component must contain a
     # modeled NHDArea-supported reach there.
-    selected_modeled = _nhdarea_supported_reaches(selected)
+    selected_modeled = nhdarea_supported_reaches(selected)
     if selected_modeled.empty or not bool(
         selected_modeled.geometry.intersects(export_geom).any()
     ):
@@ -425,7 +426,7 @@ def build_canonical_river_solve_domain(ctx: Any) -> CanonicalRiverSolveDomainRes
             lines,
             _primary_seed_ids(export_reaches, export_geom),
         )
-        selected_modeled = _nhdarea_supported_reaches(selected)
+        selected_modeled = nhdarea_supported_reaches(selected)
     if (
         selected.empty
         or selected_modeled.empty
@@ -447,8 +448,7 @@ def build_canonical_river_solve_domain(ctx: Any) -> CanonicalRiverSolveDomainRes
 
 
 def canonical_domain_cache_identity(ctx: Any) -> dict[str, Any] | None:
-    cfg = getattr(ctx, "cfg", None)
-    cache_root = getattr(cfg, "cache_root", None)
+    cache_root = getattr(ctx, "cache_root", None)
     if cache_root in (None, ""):
         return None
     source = _source_network(ctx)
@@ -464,7 +464,7 @@ def canonical_domain_cache_identity(ctx: Any) -> dict[str, Any] | None:
 
 def _cache_paths(ctx: Any, identity: Mapping[str, Any]) -> tuple[str, Path, Path, Path]:
     key = canonical_fingerprint(dict(identity))[:20]
-    root = Path(ctx.cfg.cache_root) / "river_scaffold"
+    root = Path(ctx.cache_root) / "river_scaffold"
     source = _source_network(ctx)
     try:
         relative = source.resolve().relative_to(root.resolve())

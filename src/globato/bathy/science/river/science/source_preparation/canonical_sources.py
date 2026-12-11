@@ -89,6 +89,7 @@ def materialize_canonical_authoritative_sources(
             bed_output=outputs.authoritative_bed_path,
             bed_domain_mask=cfg.river_guidance_mask,
             connected_water_mask=cfg.source_connected_water_mask,
+            bed_osm_topology=cfg.bed_osm_topology,
             logger=logger,
         )
         _validate_canonical_measured_support(outputs)
