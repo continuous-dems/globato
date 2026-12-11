@@ -727,9 +727,8 @@ def test_native_stack_qc_publishes_empty_sources_for_strict_assembly(
         return sorted(record["source_id"] for record in manifest["sources"])
 
     assert len(provenance("control")) == 3
-    # Empty sources still get (empty) mask bands, as unfiltered empty
-    # side-stacks already do; dropping those is left to a separate change.
-    assert set(provenance("control")) < set(provenance("with-empty"))
+    # Empty sources get no provenance mask.
+    assert provenance("with-empty") == provenance("control")
 
     if not fine:
         # A populated target with a side-stack still needs its QC output.
