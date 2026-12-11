@@ -622,7 +622,7 @@ class ConsistencyScoring:
             "internal_strong_agreement": 0,
         }
         factor_buf = external_factor
-        if use_internal:
+        if use_internal and internal_peer is not None:
             result = self._consistency_factor(
                 source_buf,
                 internal_peer,
