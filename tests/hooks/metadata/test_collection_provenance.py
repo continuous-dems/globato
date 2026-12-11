@@ -245,6 +245,24 @@ def _read_mask_id(path):
         return src.tags()["GLOBATO_SOURCE_ID"]
 
 
+@pytest.mark.parametrize("hashes", [(None, "b"), ("same", "same")])
+def test_fusion_provenance_rejects_ambiguous_contributions(tmp_path, hashes):
+    entries = []
+    for index, digest in enumerate(hashes):
+        tags = {"GLOBATO_SIDESTACK_HASH": digest} if digest else {}
+        path = _write_side_stack(
+            tmp_path / f"{index}.tif", _cells((0, 0)), extra_tags=tags
+        )
+        entries.append(
+            (
+                _module("dav"),
+                dict(url="https://example.org/a.laz", artifacts={"side-stack": path}),
+            )
+        )
+    with pytest.raises(ValueError):
+        FusionProvenance()._selected(entries)
+
+
 def _fusion_state(path, count, weight_sum):
     data = np.zeros((len(FUSION_BANDS), SIZE, SIZE), dtype=np.float64)
     data[FUSION_BAND_MAP["count"] - 1] = count
