@@ -60,6 +60,8 @@ from fetchez.utils import float_or, str2bool
 from fetchez.spatial import parse_increments
 from fetchez.entry import source_id, dataset_id
 
+from globato.utils import sha256_file as file_digest
+
 from globato.hooks.transforms.point_pixels import (
     FUSION_BAND_MAP,
     FUSION_BANDS,
@@ -244,19 +246,6 @@ def read_fusion_state_stream(path: str):
             data = src.read(window=window).astype(np.float64, copy=False)
             transform = src.window_transform(window)
             yield window, window, data, None, transform
-
-
-def file_digest(path):
-    """Content checksum for an opt-in materialization receipt.
-
-    The full-file hash supports downstream artifact-integrity validation,
-    not dataset identity itself.
-    """
-    value = hashlib.sha256()
-    with open(path, "rb") as source:
-        for chunk in iter(lambda: source.read(8 * 1024 * 1024), b""):
-            value.update(chunk)
-    return value.hexdigest()
 
 
 def _stable(value, depth=0):
