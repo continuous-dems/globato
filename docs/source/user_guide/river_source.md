@@ -237,7 +237,12 @@ river domain limits both guidance and publication; it does not assign weights.
    observations, subtract the measured bed elevation from fitted WSE to
    estimate depth. Screen the observed depths and use them to model depth
    along the river. The initial centerline bed is fitted WSE minus modeled
-   depth. The backbone stage applies profile and junction constraints.
+   depth. Within a profile bracketed by accepted bed controls, the backbone
+   blends toward a broad longitudinal bed trend where nearby controls provide
+   sparse support. The adjustment tapers to zero at either end of the measured
+   span. The existing depth model handles upstream and downstream extrapolation.
+   The measured elevations and weights remain available as input observations.
+   A run without accepted bed controls still declines to publish River guidance.
 4. **Grid and publish the supported bed.** Extend the centerline solution
    into its associated channel areas. Export to the requested grid and keep
    cells where the solution is valid and the publication masks allow it.

@@ -403,8 +403,12 @@ def construct_bed_backbone(
 
     if prepared.merged is None:
         raise RuntimeError("river_workflow_backbone_preparation_missing_merged_frame")
-    merged = fit_backbone_profiles(prepared.merged)
     river = request.context.cfg.river
+    merged = fit_backbone_profiles(
+        prepared.merged,
+        full_weight_radius_m=float(river.anchor_density_radius_m),
+        zero_weight_distance_m=float(river.scaffold_transition_m),
+    )
     confluence_parameters = BackboneConfluenceParameters(
         anchor_density_radius_m=float(river.anchor_density_radius_m),
         scaffold_transition_m=float(river.scaffold_transition_m),
@@ -478,6 +482,12 @@ def construct_bed_backbone(
     merged.loc[observed_anchor_adjustment_mask, "bed_backbone_adjustment_reason"] = (
         "observed_offset_anchor_preserved_input_difference"
     )
+    guided_anchor = observed_anchor_adjustment_mask & (
+        merged["bed_trend_guidance_weight"] < 1.0
+    )
+    merged.loc[guided_anchor, "bed_backbone_adjustment_reason"] = (
+        "observed_offset_anchor_guidance_adjusted"
+    )
     merged["bed_backbone_confidence"] = (
         merged["offset_confidence"].astype(str)
         if "offset_confidence" in merged.columns
@@ -544,6 +554,7 @@ def construct_bed_backbone(
             "downstream_observed_offset_distance_m",
             "bed_backbone_raw_z_m",
             "bed_backbone_z_m",
+            "bed_trend_guidance_weight",
             "bed_backbone_adjustment_m",
             "bed_backbone_adjustment_class",
             "bed_backbone_adjustment_reason",
