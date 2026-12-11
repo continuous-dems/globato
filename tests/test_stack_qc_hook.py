@@ -566,3 +566,155 @@ def test_working_hooks_are_part_of_the_working_identity():
         working_hooks=[*base, dict(name="raster_fill", args=dict(max_dist=30))],
     )
     assert a.working_identity(stack) != b.working_identity(stack)
+
+
+@pytest.mark.parametrize("fine", [False, True], ids=["shared-grid", "fine-qc-grid"])
+def test_native_stack_qc_omits_empty_sources_in_strict_assembly(
+    tmp_path, monkeypatch, fine
+):
+    from fetchez.recipe import Recipe
+
+    monkeypatch.chdir(tmp_path)
+    measured = points(tmp_path)
+    reference = tmp_path / "reference.xyz"
+    reference.write_text("350001.5 3749998.5 -100\n")
+    unfiltered = tmp_path / "unfiltered.xyz"
+    unfiltered.write_text("350004.5 3749995.5 -100\n")
+    empty_target = tmp_path / "empty-target.xyz"
+    empty_ref = tmp_path / "empty-reference.xyz"
+    for path in (empty_target, empty_ref):
+        path.write_text("351000 3749998.5 -100\n")
+
+    grid = dict(res="9" if fine else "3", crs="EPSG:32611")
+    strategy = "mean" if fine else "mixed"
+    selectors = dict(modules="target", add_ref_modules="reference")
+    input_artifact = "fine-grid" if fine else "side-stack"
+    output_artifact = "accepted-grid" if fine else "qc-side-stack"
+
+    def run(name, include_empty):
+        out = tmp_path / name
+        out.mkdir()
+        modules = []
+        for id_, path, empty in (
+            ("target", measured, empty_target),
+            ("reference", reference, empty_ref),
+            ("unfiltered", unfiltered, None),
+        ):
+            paths = [str(path)]
+            if include_empty and empty:
+                paths.append(str(empty))
+            modules.append(
+                dict(
+                    module="local_fs",
+                    id=id_,
+                    args=dict(paths=paths, data_type="xyz"),
+                )
+            )
+        hooks = [
+            dict(name="set-srs", args=dict(srs=grid["crs"])),
+            dict(name="side_stack_check", args=grid),
+        ]
+        if fine:
+            hooks.append(
+                dict(
+                    name="stack_qc_grid",
+                    args=dict(grid, **selectors, qc_res="3", artifact=input_artifact),
+                )
+            )
+        hooks += [
+            dict(name="side_stack", args=grid),
+            dict(
+                name="stack_qc",
+                args=dict(
+                    grid,
+                    **selectors,
+                    qc_res="3" if fine else None,
+                    grid_artifact=input_artifact,
+                    output_artifact=output_artifact,
+                    interpolation=dict(
+                        INTERPOLATION, resolutions="9/27" if fine else "3/9"
+                    ),
+                    stack_strategy=strategy,
+                    max_passes=1,
+                    terrain_restoration=0,
+                    cache_dir=str(tmp_path / "qc"),
+                    workers=1,
+                ),
+            ),
+            dict(
+                name="stack_combine",
+                args=dict(
+                    grid,
+                    strategy=strategy,
+                    source_artifact=output_artifact,
+                    missing="error",
+                    output=str(out / "stack.tif"),
+                ),
+            ),
+            dict(
+                name="fusion_provenance",
+                args=dict(
+                    source_artifact=output_artifact,
+                    missing="error",
+                    state_dir=str(out / "provenance"),
+                    output=str(out / "sources.vrt"),
+                ),
+            ),
+        ]
+        return (
+            Recipe.from_dict(
+                dict(
+                    region=[350000, 350207, 3749793, 3750000],
+                    region_srs=grid["crs"],
+                    execution=dict(threads=1, ignore_failures=False),
+                    modules=modules,
+                    global_hooks=hooks,
+                )
+            )
+            .compile()
+            .execute()
+        )
+
+    control = run("control", include_empty=False)
+    observed = run("with-empty", include_empty=True)
+    if not fine:
+        stamps = {p: p.stat().st_mtime_ns for p in results(tmp_path)}
+        run("replay", include_empty=True)
+        assert {p: p.stat().st_mtime_ns for p in results(tmp_path)} == stamps
+
+    by_source = {Path(entry["dst_fn"]): entry for _, entry in observed}
+    for path in (empty_target, empty_ref):
+        entry = by_source[path]
+        assert entry["url"] == path.as_uri()
+        assert entry["status"] == 0
+        assert output_artifact not in entry["artifacts"]
+        with rasterio.open(entry["artifacts"][input_artifact]) as ds:
+            assert ds.tags()["GLOBATO_POINT_COUNT"] == "0"
+            assert not ds.read(2).any()
+    artifacts = by_source[unfiltered]["artifacts"]
+    assert artifacts[output_artifact] == artifacts["side-stack"]
+    for name in ("fusion-state", "multi_stack"):
+        with (
+            rasterio.open(control[0][1]["artifacts"][name]) as a,
+            rasterio.open(observed[0][1]["artifacts"][name]) as b,
+        ):
+            assert a.profile == b.profile
+            assert a.descriptions == b.descriptions
+            np.testing.assert_array_equal(a.read(), b.read())
+            np.testing.assert_array_equal(a.read_masks(), b.read_masks())
+            assert a.count == 7
+            assert (a.read(2) > 0).any()
+            if name == "multi_stack":
+                assert (a.read(1) == a.nodata).any()
+
+    def provenance(name):
+        manifest = io.read(tmp_path / name / "provenance" / "manifest.json")
+        return sorted(record["source_id"] for record in manifest["sources"])
+
+    assert len(provenance("control")) == 3
+    assert provenance("with-empty") == provenance("control")
+
+    # A populated target remains required even if it only has a custom QC grid.
+    by_source[measured]["artifacts"].pop(output_artifact)
+    with pytest.raises(ValueError, match="Missing required"):
+        StackCombine._sources(observed, output_artifact, "error")

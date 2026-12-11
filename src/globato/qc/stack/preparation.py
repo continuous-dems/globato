@@ -22,7 +22,12 @@ from filelock import FileLock
 from pyproj import CRS
 
 from globato.hooks.metadata.provenance import source_id
-from globato.hooks.sinks.side_stack import SIDESTACK_DATATYPE, SIDESTACK_HASH_TAG
+from globato.hooks.sinks.side_stack import (
+    SIDESTACK_DATATYPE,
+    SIDESTACK_HASH_TAG,
+    fusion_state_schema_errors,
+)
+from globato.hooks.transforms.point_pixels import FUSION_BAND_MAP
 from . import io, processing
 from .context import WorkingSurface, cache_root_for
 from .grid import grid_offset
@@ -57,14 +62,16 @@ def _on_grid(ds, expected):
 def collect_sources(
     module, entries, root, artifact, expected, *, content_identity=False
 ):
-    """Inventory measured QC-grid sources; entries with no data come back separately."""
+    """Inventory measured QC grids and return indices of verified empty grids."""
     records, empty = [], []
     seen = set()
     for owner, entry in entries:
-        raw = (entry.get("artifacts") or {}).get(artifact)
-        if not raw or not Path(raw).is_file():
-            empty.append(entry[INDEX])
+        artifacts = entry.get("artifacts") or {}
+        if artifact not in artifacts:
             continue
+        raw = artifacts[artifact]
+        if not raw or not Path(raw).is_file():
+            raise ValueError(f"Stack QC {module.name}: missing {artifact!r}: {raw!r}")
         path = Path(raw).resolve(strict=True)
         with rasterio.open(path) as ds:
             tags = ds.tags()
@@ -81,6 +88,23 @@ def collect_sources(
                 )
             geom = io.grid(ds)
             if tags.get("GLOBATO_POINT_COUNT") == "0":
+                problems = fusion_state_schema_errors(ds)
+                if problems:
+                    raise ValueError(
+                        f"Incompatible FusionState artifact {str(path)!r}: "
+                        + "; ".join(problems)
+                    )
+                # Count gates the native reducer for all seven statistics.
+                # Check only zero-tagged grids, one count block at a time.
+                count = FUSION_BAND_MAP["count"]
+                if any(
+                    (ds.read(count, window=window) != 0).any()
+                    for _, window in ds.block_windows(count)
+                ):
+                    raise ValueError(
+                        f"Stack QC {module.name}: {path} claims zero points "
+                        "but its FusionState count band contains nonzero or invalid values"
+                    )
                 empty.append(entry[INDEX])
                 continue
         sid = source_id(entry) + "|sidestack=" + tags[SIDESTACK_HASH_TAG]
@@ -372,7 +396,8 @@ def prepare(qc, module, entries, *, references=(), joint=False):
     """Filter collected targets in place, with optional fixed references.
 
     Each entry with measurements gets its accepted measurements as a DEM-grid
-    side-stack in ``qc.output_artifact``; entries without any get none.
+    side-stack in ``qc.output_artifact``. For verified empty grids, record the
+    intentional omission for strict assembly and provenance.
     """
     from .resampling import nested_region, output_grid
 
@@ -429,10 +454,10 @@ def prepare(qc, module, entries, *, references=(), joint=False):
                 else "Side-stack the module with side_stack first."
             )
         )
-    records, _ = collect_sources(
+    records, empty = collect_sources(
         module, entries, root, artifact, qc_grid, content_identity=joint
     )
-    ref_records, _ = collect_sources(
+    ref_records, ref_empty = collect_sources(
         module, references, root, artifact, qc_grid, content_identity=joint
     )
     for rec in ref_records:
@@ -447,8 +472,16 @@ def prepare(qc, module, entries, *, references=(), joint=False):
             raise ValueError(
                 "stack_qc: every target/reference needs a source grid; use matching stack_qc_grid modules/add_ref_modules"
             )
-    for _, entry in participants:
-        entry.pop(INDEX, None)
+    for group, omitted in ((entries, set(empty)), (references, set(ref_empty))):
+        for index, (_, entry) in enumerate(group):
+            entry.pop(INDEX, None)
+            if artifact in (entry.get("artifacts") or {}):
+                required = entry.setdefault("_stack_qc_required_outputs", {})
+                required[qc.output_artifact] = index not in omitted
+            else:
+                entry.get("_stack_qc_required_outputs", {}).pop(
+                    qc.output_artifact, None
+                )
     if not records and not ref_records:
         logger.info("Stack QC %s: no measurements in this region", module.name)
         return entries

@@ -8,13 +8,16 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import rasterio
+from fetchez.spatial import Region
 from rasterio.transform import from_origin
 
+from globato.hooks.filters.stack_qc import StackQC
+from globato.hooks.metadata.fusion_provenance import FusionProvenance
 from globato.hooks.tools.stack_combine import StackCombine
 from globato.hooks.transforms.point_pixels import FUSION_BANDS, FUSION_STATE_VERSION
 
 
-def _write(path, *, cache_hash=None, version=None, shifted=False):
+def _write(path, *, cache_hash=None, version=None, shifted=False, count=1):
     with rasterio.open(
         path,
         "w",
@@ -27,8 +30,8 @@ def _write(path, *, cache_hash=None, version=None, shifted=False):
         transform=from_origin(0.5 if shifted else 0, 2, 1, 1),
     ) as dst:
         data = np.zeros((len(FUSION_BANDS), 2, 2), dtype="float64")
-        data[FUSION_BANDS.index("count")] = 1
-        data[FUSION_BANDS.index("weight_sum")] = 1
+        data[FUSION_BANDS.index("count")] = count
+        data[FUSION_BANDS.index("weight_sum")] = count > 0
         dst.write(data)
         for idx, name in enumerate(FUSION_BANDS, 1):
             dst.set_band_description(idx, name)
@@ -80,3 +83,84 @@ def test_scientific_incompatibility_still_rejected(tmp_path, variant, expected):
     with rasterio.open(path) as src:
         with pytest.raises(ValueError, match=expected):
             StackCombine._validate_source(src, str(path), _accumulator())
+
+
+@pytest.mark.parametrize(
+    "problem, expected",
+    [
+        ("missing", "missing 'side-stack'"),
+        ("unreadable", "not recognized"),
+        ("version", "FusionState version mismatch"),
+        ("grid", "not on the QC grid"),
+        ("positive", "claims zero points"),
+        ("negative", "claims zero points"),
+        ("nan", "claims zero points"),
+    ],
+)
+def test_stack_qc_checks_declared_empty_grid(tmp_path, problem, expected):
+    path = tmp_path / "raw.tif"
+    if problem == "unreadable":
+        path.write_text("not a raster")
+    elif problem != "missing":
+        _write(
+            path,
+            version=0 if problem == "version" else None,
+            shifted=problem == "grid",
+            count={"positive": 1, "negative": -1, "nan": np.nan}.get(problem, 0),
+        )
+        with rasterio.open(path, "r+") as dst:
+            dst.update_tags(GLOBATO_POINT_COUNT="0")
+
+    qc = StackQC(res="3600s", crs="EPSG:4326", cache_dir=tmp_path / "qc")
+    module = SimpleNamespace(name="mbdb", region=Region(0, 2, 0, 2, srs="EPSG:4326"))
+    entry = dict(artifacts={"side-stack": str(path)})
+    with pytest.raises((ValueError, rasterio.errors.RasterioIOError), match=expected):
+        qc.run([(module, entry)])
+    assert "_stack_qc_required_outputs" not in entry
+
+
+def test_strict_consumers_only_skip_the_declared_empty_output(tmp_path):
+    path = tmp_path / "empty.tif"
+    _write(path, count=0)
+    with rasterio.open(path, "r+") as dst:
+        dst.update_tags(GLOBATO_POINT_COUNT="0")
+    module = SimpleNamespace(name="mbdb", region=Region(0, 2, 0, 2, srs="EPSG:4326"))
+    entry = dict(artifacts={"side-stack": str(path)}, status=0)
+    entries = [
+        (module, entry),
+        (module, {"status": "empty"}),
+        (module, {"status": "skipped"}),
+    ]
+    combine = StackCombine(
+        res="1",
+        output=tmp_path / "stack.tif",
+        missing="error",
+        source_artifact="accepted",
+    )
+    provenance = FusionProvenance(source_artifact="accepted")
+
+    # A zero tag alone does not satisfy strict consumers.
+    with pytest.raises(ValueError, match="Missing required 'accepted'"):
+        combine.run(entries)
+    with pytest.raises(ValueError, match="Missing 'accepted'"):
+        provenance._selected(entries)
+
+    qc = StackQC(
+        res="3600s",
+        crs="EPSG:4326",
+        output_artifact="accepted",
+        cache_dir=tmp_path / "qc",
+    )
+    qc.run(entries)
+    assert combine.run(entries) is entries
+    assert not list(tmp_path.glob("stack*.tif"))
+    assert provenance._selected(entries) == []
+    with pytest.raises(ValueError, match="Missing required 'different'"):
+        combine._sources(entries, "different", "error")
+    assert combine._sources(entries, "different", "skip") == []
+
+    # A declared output still goes through full input/grid validation.
+    entry["artifacts"]["accepted"] = str(tmp_path / "shifted.tif")
+    _write(entry["artifacts"]["accepted"], shifted=True)
+    with pytest.raises(ValueError, match="geotransform mismatch"):
+        combine.run(entries)

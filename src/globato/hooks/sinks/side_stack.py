@@ -186,6 +186,31 @@ def sidestack_path(
     return str(base_dir / f"{_safe_basename(entry)}_{digest[:16]}_sidestack.tif")
 
 
+def fusion_state_schema_errors(src):
+    """Check the on-disk FusionState schema independently of grid and identity."""
+    tags = src.tags()
+    problems = []
+    if tags.get("GLOBATO_DATATYPE") != SIDESTACK_DATATYPE:
+        problems.append("not a FusionState (GLOBATO_DATATYPE)")
+    if tags.get("GLOBATO_FUSION_VERSION") != str(FUSION_STATE_VERSION):
+        problems.append("FusionState version mismatch")
+    if src.count != len(FUSION_BANDS):
+        problems.append("band count mismatch")
+    if tuple(src.descriptions) != FUSION_BANDS:
+        problems.append("band schema mismatch")
+    if any(dtype != "float64" for dtype in src.dtypes):
+        problems.append("dtype mismatch (expected float64)")
+    return problems
+
+
+def side_stack_artifact_required(entry, artifact):
+    """Honor Stack QC's result for this output, or use the raw side-stack rule."""
+    required = entry.get("_stack_qc_required_outputs", {})
+    if artifact in required:
+        return required[artifact]
+    return bool((entry.get("artifacts") or {}).get("side-stack"))
+
+
 def validate_sidestack(path, grid, digest):
     """Validate a cached FusionState against its expected grid and identity."""
 
