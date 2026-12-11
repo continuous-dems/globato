@@ -22,9 +22,7 @@ from typing import Any, Mapping
 from filelock import FileLock
 import geopandas as gpd
 import pandas as pd
-from pyproj import CRS, Transformer
-from shapely.geometry import box
-from shapely.ops import transform
+from pyproj import CRS
 
 from globato.bathy.science.river.science.artifact_validation import (
     RIVER_CANONICAL_FLOW_LAYER,
@@ -47,6 +45,7 @@ from globato.bathy.science.shared.identity import (
 )
 from globato.bathy.science.shared.spatial import (
     aoi_contains,
+    aoi_geometry,
     format_aoi_wesn,
     require_aoi_wesn,
 )
@@ -166,19 +165,13 @@ def _nhdarea_supported_reaches(frame: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
 
 
 def _aoi_geometry(aoi: str, crs: Any):
-    west, east, south, north = require_aoi_wesn(aoi)
-    geom = box(west, south, east, north)
-    if crs is None:
-        return geom
-    target = CRS.from_user_input(str(crs))
-    if target.to_epsg() in {4269, 4326}:
-        source = CRS.from_epsg(4269 if target.to_epsg() == 4269 else 4326)
-    else:
-        source = CRS.from_epsg(4326)
-    if source == target:
-        return geom
-    transformer = Transformer.from_crs(source, target, always_xy=True)
-    return transform(transformer.transform, geom)
+    # Preserve the existing canonical-domain NAD83 bounds convention.
+    source = (
+        "EPSG:4269"
+        if crs is not None and CRS.from_user_input(crs).to_epsg() == 4269
+        else "EPSG:4326"
+    )
+    return aoi_geometry(aoi, crs, src_crs=source)
 
 
 def _primary_seed_ids(reaches: gpd.GeoDataFrame, seed_geom) -> set[int]:

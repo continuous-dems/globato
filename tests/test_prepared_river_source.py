@@ -314,3 +314,165 @@ def test_finalized_multistack_matches_prepared_measurements(tmp_path):
         )
     assert comparisons[0] == comparisons[1]
     assert stack.read_bytes() == original_stack
+
+
+def test_local_nhd_runs_like_its_prepared_network(tmp_path):
+    inputs = _write_reach_inputs(tmp_path)
+    config = json.loads(inputs.read_text())
+    network = tmp_path / config.pop("network")
+    flowlines = gpd.read_file(network, layer="graph_edges")
+    flowlines[["from_node", "to_node", "stream_order", "geometry"]].to_file(
+        tmp_path / "flowlines.geojson"
+    )
+    gpd.read_file(network, layer="nhdarea_clip").to_file(tmp_path / "areas.geojson")
+    config.update(
+        nhd_flowlines="flowlines.geojson",
+        nhd_areas="areas.geojson",
+        nhd_aoi=config["source_aoi"],
+    )
+    local_config = config.copy()
+    runner = CliRunner()
+    args = ["river-source", str(inputs)]
+    before = (tmp_path / "measured.tif").read_bytes()
+    reports = []
+    for route in ("local-nhd", "prepared-network"):
+        if route == "prepared-network":
+            for key in ("nhd_flowlines", "nhd_areas", "nhd_aoi"):
+                del config[key]
+            config["network"] = "local-nhd/network.gpkg"
+        inputs.write_text(json.dumps(config))
+        out = tmp_path / route
+        result = runner.invoke(
+            cli,
+            [
+                *args,
+                "--out-dir",
+                str(out),
+                "--cache-root",
+                str(tmp_path / f"cache-{route}"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        report = json.loads((out / "prepared_run.json").read_text())
+        assert report["status"] == "ready"
+        reports.append(report)
+    assert (tmp_path / "measured.tif").read_bytes() == before
+    local, prepared = reports
+    from globato.bathy.science.shared.coastal_domain import read_aligned_mask
+
+    with rasterio.open(local["accepted_source"]["support"]) as support:
+        measured = read_aligned_mask(tmp_path / "measured_mask.tif", support) == 1
+        assert np.any((support.read(1) == 1) & measured)
+    assert {"nhd_flowlines", "nhd_areas"} <= local["inputs"].keys()
+    assert local["output_receipts"]["network"]["path"] == str(
+        tmp_path / "local-nhd/network.gpkg"
+    )
+    for name in ("elevation", "support"):
+        assert stable_raster_data_identity(
+            local["accepted_source"][name]
+        ) == stable_raster_data_identity(prepared["accepted_source"][name])
+
+    # The generated network is a real output, not an untracked scratch file.
+    from globato.bathy.science.shared.prepared import run_prepared
+
+    inputs.write_text(json.dumps(local_config))
+    local_dir = tmp_path / "local-nhd"
+    report_path = local_dir / "prepared_run.json"
+    options = dict(
+        inputs_file=inputs,
+        out_dir=local_dir,
+        cache_root=tmp_path / "cache-local-nhd",
+        resume=True,
+    )
+    assert run_prepared(**options) == local
+    receipts = local["output_receipts"].copy()
+    del receipts["network"]
+    report_path.write_text(json.dumps({**local, "output_receipts": receipts}))
+    with pytest.raises(ValueError, match="missing network receipt"):
+        run_prepared(**options)
+    report_path.write_text(json.dumps(local))
+    generated = local_dir / "network.gpkg"
+    original = generated.read_bytes()
+    try:
+        generated.write_bytes(network.read_bytes())
+        with pytest.raises(ValueError, match="prepared_resume_output_changed:network"):
+            run_prepared(**options)
+    finally:
+        generated.write_bytes(original)
+
+
+def test_local_nhd_requires_prepared_masks_and_unambiguous_inputs(tmp_path):
+    inputs = _write_reach_inputs(tmp_path)
+    config = json.loads(inputs.read_text())
+    from globato.bathy.science.shared.prepared import run_prepared
+
+    options = dict(
+        inputs_file=inputs, out_dir=tmp_path / "out", cache_root=tmp_path / "cache"
+    )
+    config["nhd_flowlines"] = "flowlines.geojson"
+    inputs.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="Choose either"):
+        run_prepared(**options)
+    del config["network"]
+    inputs.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="Provide network or all"):
+        run_prepared(**options)
+    config.update(nhd_areas="areas.geojson", nhd_aoi=config["source_aoi"])
+    del config["permission_mask"]
+    inputs.write_text(json.dumps(config))
+    with pytest.raises(
+        ValueError, match="Provide river_domain_mask and permission_mask"
+    ):
+        run_prepared(**options)
+    assert not options["out_dir"].exists()
+
+
+def test_local_nhd_not_applicable_resume(tmp_path):
+    from globato.bathy.science.shared.prepared import run_prepared
+
+    inputs = _write_reach_inputs(tmp_path)
+    config = json.loads(inputs.read_text())
+    network = tmp_path / config.pop("network")
+    flowlines = gpd.read_file(network, layer="graph_edges")
+    flowlines[["from_node", "to_node", "stream_order", "geometry"]].to_file(
+        tmp_path / "flowlines.geojson"
+    )
+    areas = gpd.read_file(network, layer="nhdarea_clip")
+    areas.to_file(tmp_path / "areas.geojson")
+    config.update(
+        nhd_flowlines="flowlines.geojson",
+        nhd_areas="areas.geojson",
+        nhd_aoi=config["source_aoi"],
+    )
+    # Export a dry-bank strip inside the larger source AOI. Network
+    # preparation succeeds, but no supported reach intersects the export.
+    west, east, south, north = map(float, config["source_aoi"].split("/"))
+    config["aoi"] = f"{west}/{east}/{south + 0.8 * (north - south)}/{north}"
+    inputs.write_text(json.dumps(config))
+    options = dict(
+        inputs_file=inputs, out_dir=tmp_path / "dry-bank", cache_root=tmp_path / "cache"
+    )
+    report = run_prepared(**options)
+    assert report["status"] == "not_applicable"
+    assert "network" in report["output_receipts"]
+    assert run_prepared(**options, resume=True) == report
+    receipt_path = options["out_dir"] / "prepared_run.json"
+    receipt_path.write_text(json.dumps({**report, "output_receipts": {}}))
+    with pytest.raises(ValueError, match="missing network receipt"):
+        run_prepared(**options, resume=True)
+    receipt_path.write_text(json.dumps(report))
+    (options["out_dir"] / "network.gpkg").unlink()
+    with pytest.raises(FileNotFoundError, match="publication_input_missing"):
+        run_prepared(**options, resume=True)
+
+    # A non-river area is not applicable before a network can be generated.
+    areas["ftype"] = 445
+    areas.to_file(tmp_path / "nonriver.geojson")
+    config["nhd_areas"] = "nonriver.geojson"
+    inputs.write_text(json.dumps(config))
+    options["out_dir"] = tmp_path / "no-network"
+    report = run_prepared(**options)
+    assert report["status"] == "not_applicable"
+    assert "network" not in report["output_receipts"]
+    assert not (options["out_dir"] / "network.gpkg").exists()
+    assert run_prepared(**options, resume=True) == report
