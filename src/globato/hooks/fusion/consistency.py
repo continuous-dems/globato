@@ -25,6 +25,8 @@ from rasterio.windows import Window
 from typing import Any
 
 from fetchez.hooks import FetchHook
+from fetchez.utils import str2bool
+
 from globato.hooks.transforms.point_pixels import (
     FUSION_BAND_MAP,
     FUSION_BANDS,
@@ -50,14 +52,6 @@ from .fusion_consistency_debug import (
 logger = logging.getLogger(__name__)
 
 # Optional per-source GeoTIFF diagnostics, all in source-grid coordinates.
-
-
-def _as_bool(value):
-    return (
-        value
-        if isinstance(value, bool)
-        else str(value).strip().lower() in {"1", "true", "yes", "on"}
-    )
 
 
 def _validate_compatible(paths: list[str]):
@@ -251,7 +245,7 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
         super().__init__(**kwargs)
         self.radius = max(1, int(radius))
         self.floor = float(np.clip(float(floor), 0.0, 1.0))
-        self.hard = _as_bool(hard)
+        self.hard = str2bool(hard)
         self.hard_threshold = float(np.clip(float(hard_threshold), 0.0, 1.0))
         self.sigma = max(float(sigma), 0.0)
         self.min_residual = max(float(min_residual), 0.0)
@@ -270,19 +264,19 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
         self.cache_dir = cache_dir
         self.source_artifact = source_artifact
         self.output_artifact = output_artifact
-        self.keep_intermediates = _as_bool(keep_intermediates)
-        self.reuse_unchanged = _as_bool(reuse_unchanged)
-        self.internal_consistency = _as_bool(internal_consistency)
+        self.keep_intermediates = str2bool(keep_intermediates)
+        self.reuse_unchanged = str2bool(reuse_unchanged)
+        self.internal_consistency = str2bool(internal_consistency)
         self.internal_min_peer_cells = (
             self.min_peer_cells
             if internal_min_peer_cells is None
             else max(1, int(internal_min_peer_cells))
         )
-        self.protect_internal_agreement = _as_bool(protect_internal_agreement)
+        self.protect_internal_agreement = str2bool(protect_internal_agreement)
         self.internal_min_count = max(0, int(internal_min_count))
-        self.support_weighted_coherence = _as_bool(support_weighted_coherence)
+        self.support_weighted_coherence = str2bool(support_weighted_coherence)
         self.support_count_cap = max(1, int(support_count_cap))
-        self.direct_evidence_scrutiny = _as_bool(direct_evidence_scrutiny)
+        self.direct_evidence_scrutiny = str2bool(direct_evidence_scrutiny)
         self.direct_min_peer_count = max(1, int(direct_min_peer_count))
         self.direct_support_ratio = float(
             np.clip(float(direct_support_ratio), 0.0, 0.999999)
@@ -299,14 +293,14 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
             self.direct_residual_multiplier + 1e-6,
             float(direct_residual_full_multiplier),
         )
-        self.direct_spatial_evidence = _as_bool(direct_spatial_evidence)
+        self.direct_spatial_evidence = str2bool(direct_spatial_evidence)
         self.direct_spatial_min_peer_count = max(1, int(direct_spatial_min_peer_count))
         self.direct_spatial_min_cells = max(1, int(direct_spatial_min_cells))
         self.direct_spatial_full_cells = max(
             self.direct_spatial_min_cells + 1,
             int(direct_spatial_full_cells),
         )
-        self.extreme_evidence = _as_bool(extreme_evidence)
+        self.extreme_evidence = str2bool(extreme_evidence)
         self.extreme_min_peer_count = max(1, int(extreme_min_peer_count))
         self.extreme_min_cells = max(1, int(extreme_min_cells))
         self.extreme_full_cells = max(
@@ -321,7 +315,7 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
             self.extreme_residual_multiplier + 1e-6,
             float(extreme_residual_full_multiplier),
         )
-        self.dispersion_evidence = _as_bool(dispersion_evidence)
+        self.dispersion_evidence = str2bool(dispersion_evidence)
         self.dispersion_min_peer_count = max(1, int(dispersion_min_peer_count))
         self.dispersion_min_cells = max(1, int(dispersion_min_cells))
         self.dispersion_full_cells = max(
@@ -344,7 +338,7 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
             self.dispersion_residual_multiplier + 1e-6,
             float(dispersion_residual_full_multiplier),
         )
-        self.debug = _as_bool(debug)
+        self.debug = str2bool(debug)
         self.debug_groups = _selectors(debug_groups)
         self.debug_sources = _selectors(debug_sources)
         self.debug_dir = debug_dir
