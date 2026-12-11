@@ -82,6 +82,61 @@ def _filter_fusion_state(
 
 
 class ConsistencyScoring:
+    """Numerical FusionState consistency evaluation.
+
+    Configuration attributes are initialized by the concrete hook.
+    """
+
+    radius: int
+    sigma: float
+    min_residual: float
+    residual_span: float
+    floor: float
+    min_peer_cells: int
+
+    preserve_coherence: float
+    support_weighted_coherence: bool
+    support_count_cap: float
+
+    internal_min_count: int
+    internal_min_peer_cells: int
+    protect_internal_agreement: bool
+
+    direct_evidence_scrutiny: bool
+    direct_min_peer_count: int
+    direct_support_ratio: float
+    direct_support_full_ratio: float
+    direct_residual_multiplier: float
+    direct_residual_full_multiplier: float
+
+    direct_spatial_evidence: bool
+    direct_spatial_min_peer_count: int
+    direct_spatial_min_cells: int
+    direct_spatial_full_cells: int
+
+    extreme_evidence: bool
+    extreme_min_peer_count: int
+    extreme_min_cells: int
+    extreme_full_cells: int
+    extreme_residual_multiplier: float
+    extreme_residual_full_multiplier: float
+
+    dispersion_evidence: bool
+    dispersion_min_peer_count: int
+    dispersion_min_cells: int
+    dispersion_full_cells: int
+    dispersion_min_source_std_m: float
+    dispersion_max_peer_std_m: float
+    dispersion_max_peer_terrain_std_m: float
+    dispersion_peer_std_floor_m: float
+    dispersion_std_ratio: float
+    dispersion_full_std_ratio: float
+    dispersion_residual_multiplier: float
+    dispersion_residual_full_multiplier: float
+
+    hard: bool
+    hard_threshold: float
+
     def _consistency_factor(
         self,
         source_state: np.ndarray,
@@ -538,15 +593,13 @@ class ConsistencyScoring:
         # All three external evidence routes are resolved in one score pass.
         # Missing internal peers are only considered for the extreme route.
         internal_peer = group_buf - source_buf if use_internal else None
-        no_internal_peer = (
-            (
-                (internal_peer[_COUNT] <= 0)
-                if use_internal
-                else np.ones(source_buf.shape[-2:], dtype=bool)
-            )
-            if (self.extreme_evidence or self.dispersion_evidence)
-            else None
-        )
+
+        no_internal_peer = None
+        if self.extreme_evidence or self.dispersion_evidence:
+            if internal_peer is not None:
+                no_internal_peer = internal_peer[_COUNT] <= 0
+            else:
+                no_internal_peer = np.ones(source_buf.shape[-2:], dtype=bool)
         external_peer = global_buf - group_buf
         external_result = self._consistency_factor(
             source_buf,

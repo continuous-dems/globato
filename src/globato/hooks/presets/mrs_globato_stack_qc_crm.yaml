@@ -94,6 +94,11 @@ hooks:
             res: 1s
             crs: "EPSG:4326+3855"
             weight_threshold: 3/2/1/.75/.5/.4/.3/.2/.1
+            source_artifact: qc-side-stack
+
+        - id: side-stack-provenance
+          args:
+            source_artifact: qc-side-stack
 
         # Multibeam stack weights are ~0.8-0.95, so a top tier of 0.6 grids it
         # at 1" (with 1/0.5/0.25 it was gridded at 3"). Other datasets keep

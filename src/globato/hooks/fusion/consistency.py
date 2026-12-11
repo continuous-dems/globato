@@ -22,6 +22,8 @@ from pathlib import Path
 import numpy as np
 import rasterio
 from rasterio.windows import Window
+from typing import Any
+
 from fetchez.hooks import FetchHook
 from globato.hooks.transforms.point_pixels import (
     FUSION_BAND_MAP,
@@ -58,7 +60,7 @@ def _as_bool(value):
     )
 
 
-def _validate_compatible(paths: list[str]) -> dict:
+def _validate_compatible(paths: list[str]):
     """Validate that all side-stacks share one exact FusionState grid."""
 
     with rasterio.open(paths[0]) as first:
@@ -96,7 +98,7 @@ def _validate_compatible(paths: list[str]) -> dict:
     return profile
 
 
-def _creation_profile(profile: dict) -> dict:
+def _creation_profile(profile: dict[str, Any]) -> dict[str, Any]:
     out = profile.copy()
     out.update(
         driver="GTiff",
@@ -114,7 +116,7 @@ def _creation_profile(profile: dict) -> dict:
     return out
 
 
-def _initialize_zero_state(path: str, profile: dict, tags=None) -> None:
+def _initialize_zero_state(path: str, profile: dict[str, Any], tags=None) -> None:
     with rasterio.open(path, "w", **_creation_profile(profile)) as dst:
         for name, idx in FUSION_BAND_MAP.items():
             dst.set_band_description(idx, name)
@@ -127,7 +129,7 @@ def _initialize_zero_state(path: str, profile: dict, tags=None) -> None:
             dst.update_tags(**tags)
 
 
-def _build_global_state(paths: list[str], output: str, profile: dict) -> str:
+def _build_global_state(paths: list[str], output: str, profile: dict[str, Any]) -> str:
     """Add all side-stack FusionStates into one disk-backed aggregate."""
 
     fd, tmp = tempfile.mkstemp(
@@ -418,7 +420,7 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
         self,
         group_path: str,
         global_path: str,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Estimate broad group inconsistency against independent peers."""
 
         comparable_count = 0
@@ -546,7 +548,7 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
             logger.info("fusion_consistency: no %s artifacts", self.source_artifact)
             return entries
         paths = [item[1] for item in candidates]
-        profile = _validate_compatible(paths)
+        profile: dict[str, Any] = _validate_compatible(paths)
         # Validates tags/version/dtype in addition to the matching grid.
         for path in paths:
             with rasterio.open(path) as src:

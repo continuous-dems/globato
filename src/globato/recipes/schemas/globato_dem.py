@@ -139,65 +139,65 @@ class GlobatoDEMSchema(BaseSchema):
         # and writes the one stack_combine reads; with both, they chain in order.
 
         if side is not None and combine is not None:
-            side_artifact = _args(side[1]).get("output_artifact", "side-stack")
-            expected_artifact = side_artifact
+            expected_artifact = _args(side[1]).get("output_artifact", "side-stack")
             previous_index = side[0]
 
             if not isinstance(expected_artifact, str) or not expected_artifact:
                 errors.append("side_stack.output_artifact must be a nonempty name")
 
-        qc_stages = sorted(
-            (stage[0], name, stage[1], defaults)
-            for name, stage, defaults in (
-                (
-                    "fusion_consistency",
-                    qc,
-                    {
-                        "source_artifact": "side-stack",
-                        "output_artifact": "qc-side-stack",
-                    },
-                ),
-                (
-                    "stack_qc",
-                    stack_qc,
-                    {
-                        "source_artifact": "side-stack",
-                        "output_artifact": "qc-side-stack",
-                    },
-                ),
+            qc_stages = sorted(
+                (stage[0], name, stage[1], defaults)
+                for name, stage, defaults in (
+                    (
+                        "fusion_consistency",
+                        qc,
+                        {
+                            "source_artifact": "side-stack",
+                            "output_artifact": "qc-side-stack",
+                        },
+                    ),
+                    (
+                        "stack_qc",
+                        stack_qc,
+                        {
+                            "source_artifact": "side-stack",
+                            "output_artifact": "qc-side-stack",
+                        },
+                    ),
+                )
+                if stage is not None
             )
-            if stage is not None
-        )
 
-        for index, name, hook, defaults in qc_stages:
-            label = hook.get("id") or name
-            args = {**defaults, **_args(hook)}
+            for index, name, hook, defaults in qc_stages:
+                label = hook.get("id") or name
+                args = {**defaults, **_args(hook)}
 
-            source_artifact = args["source_artifact"]
-            output_artifact = args["output_artifact"]
+                source_artifact = args["source_artifact"]
+                output_artifact = args["output_artifact"]
 
-            if not previous_index < index < combine[0]:
-                errors.append(
-                    f"{label}: QC must occur between side_stack "
-                    "and stack_combine in processing order"
-                )
+                if not previous_index < index < combine[0]:
+                    errors.append(
+                        f"{label}: QC must occur between side_stack "
+                        "and stack_combine in processing order"
+                    )
 
-            if source_artifact != expected_artifact:
-                errors.append(
-                    f"{label}: source_artifact {source_artifact!r} "
-                    f"does not match upstream artifact {expected_artifact!r}"
-                )
+                if source_artifact != expected_artifact:
+                    errors.append(
+                        f"{label}: source_artifact {source_artifact!r} "
+                        f"does not match upstream artifact {expected_artifact!r}"
+                    )
 
-            if not isinstance(output_artifact, str) or not output_artifact:
-                errors.append(f"{label}: output_artifact must be a nonempty name")
-            elif output_artifact == source_artifact:
-                errors.append(
-                    f"{label}: output_artifact must differ from source_artifact"
-                )
+                if not isinstance(output_artifact, str) or not output_artifact:
+                    errors.append(f"{label}: output_artifact must be a nonempty name")
+                elif output_artifact == source_artifact:
+                    errors.append(
+                        f"{label}: output_artifact must differ from source_artifact"
+                    )
 
-            expected_artifact = output_artifact
-            previous_index = index
+                expected_artifact = output_artifact
+                previous_index = index
 
+            # Validate the FINAL artifact, after all QC stages.
             combine_args = _args(combine[1])
             if combine_args.get("source_artifact", "side-stack") != expected_artifact:
                 errors.append(
