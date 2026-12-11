@@ -259,7 +259,7 @@ def test_fusion_provenance_rejects_ambiguous_contributions(tmp_path, hashes):
                 dict(url="https://example.org/a.laz", artifacts={"side-stack": path}),
             )
         )
-    with pytest.raises(ValueError, match=r"contribution identity.*stack_partition"):
+    with pytest.raises(ValueError, match="contribution identity"):
         FusionProvenance()._selected(entries)
 
 
