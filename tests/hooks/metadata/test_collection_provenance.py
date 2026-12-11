@@ -1,6 +1,7 @@
 """Collection-stage provenance from side-stack artifacts (``source_artifact``)."""
 
 import os
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,9 +11,15 @@ from rasterio.transform import from_origin
 from rasterio.windows import Window
 
 from fetchez.spatial import Region
+from globato.hooks.metadata.fusion_provenance import FusionProvenance
 from globato.hooks.metadata.provenance import ProvenanceHook, SourceMasks
 from globato.hooks.metadata.stack_provenance import StackProvenance
-from globato.hooks.transforms.point_pixels import FUSION_BAND_MAP, FUSION_BANDS
+from globato.hooks.tools.stack_combine import StackCombine
+from globato.hooks.transforms.point_pixels import (
+    FUSION_BAND_MAP,
+    FUSION_BANDS,
+    FUSION_STATE_VERSION,
+)
 
 SIZE = 4
 CRS = "EPSG:32611"
@@ -168,6 +175,92 @@ def test_repeated_references_are_recorded_once(tmp_path):
     )
     hook.run([(_module("a"), entry), (_module("a"), dict(entry))])
     assert len(hook._masks.masks) == 1
+
+
+def test_fusion_provenance_preserves_distinct_contributions_from_one_file(tmp_path):
+    url = "https://example.org/dav/20140908_ncmp_ca_49.copc.laz"
+    entries = []
+    for weight, cells in ((4.0, ((0, 0), (0, 1))), (1.5, ((0, 0), (1, 0)))):
+        mod = _module("dav")
+        mod.weight = weight
+        side_stack = _write_side_stack(
+            tmp_path / f"source-{weight}.tif",
+            _cells(*cells) * weight,
+            extra_tags={
+                "GLOBATO_FUSION_VERSION": str(FUSION_STATE_VERSION),
+                "GLOBATO_SIDESTACK_HASH": str(weight),
+                "GLOBATO_SOURCE_ID": url,
+            },
+        )
+        entries.append(
+            (
+                mod,
+                dict(
+                    url=url, dst_fn="tile.laz", artifacts={"qc-side-stack": side_stack}
+                ),
+            )
+        )
+    # Stack Combine counts a repeated reference to a selected artifact only once.
+    entries.append(entries[0])
+    StackCombine(
+        res="1",
+        crs=CRS,
+        output=str(tmp_path / "stack.tif"),
+        source_artifact="qc-side-stack",
+        missing="error",
+        strategy="mixed",
+        weight_threshold="1/4",
+    ).run(entries)
+    hook = FusionProvenance(
+        source_artifact="qc-side-stack",
+        state_dir=tmp_path / "state",
+        output=str(tmp_path / "sources.vrt"),
+        group_by="MODULE/WEIGHT",
+        vector_output=str(tmp_path / "sources.gpkg"),
+    )
+    hook.run(entries)
+    assert (tmp_path / "sources.vrt").is_file()
+    assert (tmp_path / "sources.gpkg").is_file()
+    manifest = json.loads((tmp_path / "state" / "manifest.json").read_text())
+    records = {r["tags"]["WEIGHT"]: r for r in manifest["sources"]}
+    assert set(records) == {"4.0", "1.5"}
+    assert len({r["source_id"] for r in records.values()}) == 2
+    for weight, cells in (("4.0", ((0, 0), (0, 1))), ("1.5", ((1, 0),))):
+        rec = records[weight]
+        assert rec["tags"]["URL"] == url
+        assert rec["tags"]["GLOBATO_SOURCE_ID"] == url
+        (mask,) = [
+            path
+            for path in (tmp_path / "state" / "masks").glob("*.tif")
+            if _read_mask_id(path) == rec["source_id"]
+        ]
+        np.testing.assert_array_equal(_read(mask), _cells(*cells))
+    assert {path: sid for _, _, path, sid in hook._selected(reversed(entries))} == {
+        r["path"]: r["source_id"] for r in records.values()
+    }
+
+
+def _read_mask_id(path):
+    with rasterio.open(path) as src:
+        return src.tags()["GLOBATO_SOURCE_ID"]
+
+
+@pytest.mark.parametrize("hashes", [(None, "b"), ("same", "same")])
+def test_fusion_provenance_rejects_ambiguous_contributions(tmp_path, hashes):
+    entries = []
+    for index, digest in enumerate(hashes):
+        tags = {"GLOBATO_SIDESTACK_HASH": digest} if digest else {}
+        path = _write_side_stack(
+            tmp_path / f"{index}.tif", _cells((0, 0)), extra_tags=tags
+        )
+        entries.append(
+            (
+                _module("dav"),
+                dict(url="https://example.org/a.laz", artifacts={"side-stack": path}),
+            )
+        )
+    with pytest.raises(ValueError):
+        FusionProvenance()._selected(entries)
 
 
 def _fusion_state(path, count, weight_sum):

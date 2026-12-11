@@ -65,13 +65,14 @@ from globato.utils import sha256_file as file_digest
 from globato.hooks.transforms.point_pixels import (
     FUSION_BAND_MAP,
     FUSION_BANDS,
+    FUSION_STATE_DATATYPE,
     FUSION_STATE_VERSION,
     Point2PixelStream,
 )
 
 logger = logging.getLogger(__name__)
 
-SIDESTACK_DATATYPE = "FUSION_STATE"
+SIDESTACK_DATATYPE = FUSION_STATE_DATATYPE
 SIDESTACK_HASH_TAG = "GLOBATO_SIDESTACK_HASH"
 # reject caches from overwrite-only writers.
 SIDESTACK_CACHE_VERSION = 3

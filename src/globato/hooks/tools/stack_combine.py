@@ -29,7 +29,7 @@ from fetchez.spatial import parse_increments
 from fetchez.utils import str2bool
 
 from ..sinks.multi_stack import MultiStackAccumulator, VALID_STRATEGIES
-from ..transforms.point_pixels import FUSION_BANDS, FUSION_STATE_VERSION
+from ..transforms.point_pixels import FUSION_BANDS, fusion_state_schema_errors
 
 logger = logging.getLogger(__name__)
 
@@ -111,11 +111,10 @@ class StackCombine(FetchHook):
         selected = []
         seen = set()
         for _, entry in entries:
-            path = (entry.get("artifacts") or {}).get(artifact)
+            artifacts = entry.get("artifacts") or {}
+            path = artifacts.get(artifact)
             if path is None:
-                if missing == "error" and (entry.get("artifacts") or {}).get(
-                    "side-stack"
-                ):
+                if missing == "error" and artifacts.get("side-stack"):
                     raise ValueError(
                         f"Missing required {artifact!r} artifact for entry {entry.get('dst_fn', '<unknown>')!r}"
                     )
@@ -141,19 +140,7 @@ class StackCombine(FetchHook):
         a QC-adjusted side-stack, so its filename/hash need not equal the original
         entry's cache digest. Recreating that digest here would be incorrect.
         """
-        tags = src.tags()
-        problems = []
-
-        if tags.get("GLOBATO_DATATYPE") != "FUSION_STATE":
-            problems.append("not a FusionState (GLOBATO_DATATYPE)")
-        if tags.get("GLOBATO_FUSION_VERSION") != str(FUSION_STATE_VERSION):
-            problems.append("FusionState version mismatch")
-        if src.count != len(FUSION_BANDS):
-            problems.append("band count mismatch")
-        if tuple(src.descriptions) != tuple(FUSION_BANDS):
-            problems.append("band schema mismatch")
-        if any(dtype != "float64" for dtype in src.dtypes):
-            problems.append("dtype mismatch (expected float64)")
+        problems = fusion_state_schema_errors(src)
 
         if (src.width, src.height) != (accumulator.xcount, accumulator.ycount):
             problems.append("grid dimensions mismatch")

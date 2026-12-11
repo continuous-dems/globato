@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -195,16 +196,13 @@ class FusionProvenance(FetchHook):
         """Match stack_combine's path deduplication and preserve source metadata."""
         selected = []
         seen_paths = set()
-        seen_ids = set()
         for mod, entry in entries:
-            path = (entry.get("artifacts") or {}).get(self.source_artifact)
+            artifacts = entry.get("artifacts") or {}
+            path = artifacts.get(self.source_artifact)
             if path is None:
                 # As in stack_combine: an entry is missing its artifact only if
-                # it has a side-stack. stack_qc records nothing for a target
-                # with no measurements in the region (it only has a QC grid).
-                if self.missing == "error" and (entry.get("artifacts") or {}).get(
-                    "side-stack"
-                ):
+                # it has a side-stack.
+                if self.missing == "error" and artifacts.get("side-stack"):
                     raise ValueError(
                         f"Missing {self.source_artifact!r} for {entry.get('dst_fn')!r}"
                     )
@@ -215,17 +213,41 @@ class FusionProvenance(FetchHook):
                 continue
 
             seen_paths.add(path)
-            # sid = str(source_id(entry))
-            sid = str(dataset_id(entry))
+            selected.append((mod, entry, path, dataset_id(entry)))
+
+        # One file can supply several independently processed side-stacks.
+        # Use the selected artifact's identity for shared dataset IDs.
+        counts = Counter(sid for _, _, _, sid in selected)
+        resolved = []
+        seen_ids = {}
+        for mod, entry, path, sid in selected:
+            if counts[sid] > 1:
+                with rasterio.open(path) as src:
+                    tags = src.tags()
+                digest = tags.get("GLOBATO_QC_HASH") or tags.get(
+                    "GLOBATO_SIDESTACK_HASH"
+                )
+                if not digest:
+                    raise ValueError(
+                        f"{sid!r} supplies several side-stacks, but {path!r} has no "
+                        "GLOBATO_SIDESTACK_HASH or GLOBATO_QC_HASH tag to give it a "
+                        "contribution identity. Regenerate it with side_stack or "
+                        "stack_qc, or give each branch of this file its own "
+                        "stack_partition (drop-class)."
+                    )
+                sid = dataset_id(entry, side_stack=digest)
+
             if sid in seen_ids:
                 raise ValueError(
-                    f"Two distinct selected artifacts share source ID {sid!r}; "
-                    "needs an explicit contribution identity"
+                    f"{seen_ids[sid]!r} and {path!r} share contribution identity "
+                    f"{sid!r}: the same file seems to be stacked twice with the same "
+                    "processing. Remove the duplicate entry, or give each branch its "
+                    "own stack_partition (drop-class)."
                 )
 
-            seen_ids.add(sid)
-            selected.append((mod, entry, path, sid))
-        return selected
+            seen_ids[sid] = path
+            resolved.append((mod, entry, path, sid))
+        return resolved
 
     def _fusion_path(self, entries):
         paths = {
