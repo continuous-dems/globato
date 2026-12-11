@@ -7,8 +7,7 @@ globato.hooks.fusion.consistency
 Collection-stage independent-acquisition FusionState consistency QC.
 
 Consumes completed ``side-stack`` artifacts; writes ``qc-side-stack`` FusionStates
-for ``stack_combine``. No stream interception, pending MultiStack, or custom
-execution lifecycle is involved. Original source side-stacks are never changed.
+for ``stack_combine``.
 """
 
 from __future__ import annotations
