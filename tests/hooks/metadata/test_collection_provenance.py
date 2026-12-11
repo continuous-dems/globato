@@ -240,6 +240,65 @@ def test_fusion_provenance_preserves_distinct_contributions_from_one_file(tmp_pa
     }
 
 
+def _provenance_entries(tmp_path, sources):
+    entries = []
+    for name, cells in sources:
+        tags = {
+            "GLOBATO_FUSION_VERSION": str(FUSION_STATE_VERSION),
+            "GLOBATO_SIDESTACK_HASH": name,
+            "GLOBATO_POINT_COUNT": str(len(cells)),
+        }
+        side_stack = _write_side_stack(
+            tmp_path / f"{name}.tif", _cells(*cells), extra_tags=tags
+        )
+        entries.append(
+            (
+                _module(name),
+                dict(
+                    url=f"https://example.org/{name}.xyz",
+                    artifacts={"qc-side-stack": side_stack},
+                ),
+            )
+        )
+    StackCombine(
+        res="1",
+        crs=CRS,
+        output=str(tmp_path / "stack.tif"),
+        source_artifact="qc-side-stack",
+        missing="error",
+    ).run(entries)
+    return entries
+
+
+def _provenance_hook(tmp_path):
+    return FusionProvenance(
+        source_artifact="qc-side-stack",
+        state_dir=tmp_path / "state",
+        output=str(tmp_path / "sources.vrt"),
+    )
+
+
+def test_fusion_provenance_gives_empty_contributions_no_mask(tmp_path):
+    entries = _provenance_entries(
+        tmp_path, [("measured", ((0, 0), (1, 1))), ("empty", ())]
+    )
+    _provenance_hook(tmp_path).run(entries)
+    manifest = json.loads((tmp_path / "state" / "manifest.json").read_text())
+    assert [r["path"] for r in manifest["sources"]] == [
+        str((tmp_path / "measured.tif").resolve())
+    ]
+    assert len(list((tmp_path / "state" / "masks").glob("*_mask.tif"))) == 1
+    with rasterio.open(tmp_path / "sources.vrt") as vrt:
+        assert vrt.count == 1
+        np.testing.assert_array_equal(vrt.read(1), _cells((0, 0), (1, 1)))
+
+
+def test_fusion_provenance_refuses_only_empty_contributions(tmp_path):
+    entries = _provenance_entries(tmp_path, [("empty-a", ()), ("empty-b", ())])
+    with pytest.raises(ValueError):
+        _provenance_hook(tmp_path).run(entries)
+
+
 def _read_mask_id(path):
     with rasterio.open(path) as src:
         return src.tags()["GLOBATO_SOURCE_ID"]

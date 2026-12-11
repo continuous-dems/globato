@@ -297,6 +297,7 @@ class FusionProvenance(FetchHook):
         mask_dir = self.state_dir / "masks"
         mask_dir.mkdir(exist_ok=True)
         records = []
+        empty = 0
         with rasterio.open(fusion_path) as fusion:
             _validate(fusion, fusion)  # includes tagged FusionState schema
             strategy, tiers = (
@@ -307,6 +308,11 @@ class FusionProvenance(FetchHook):
             for mod, entry, path, sid in selected:
                 with rasterio.open(path) as src:
                     _validate(src, fusion)
+                    # A FusionState that contributed nothing gets no mask (the
+                    # vector output already leaves such sources out).
+                    if src.tags().get("GLOBATO_POINT_COUNT") == "0":
+                        empty += 1
+                        continue
                     tags = _tags(mod, entry, src)
                     description = Path(entry.get("dst_fn") or path).stem
                     mask_path = masks.register(sid, description=description, tags=tags)
@@ -354,6 +360,15 @@ class FusionProvenance(FetchHook):
                             "tags": tags,
                         }
                     )
+            if not records:
+                raise ValueError(
+                    f"All {empty} selected side-stack contributions are empty "
+                    "(GLOBATO_POINT_COUNT=0); there is no provenance to record"
+                )
+            if empty:
+                logger.info(
+                    "fusion_provenance: %d empty contributions get no mask", empty
+                )
             # Remove orphan masks from a preceding build: only this selection is valid.
             for old in mask_dir.glob("*_mask.tif"):
                 if str(old.resolve()) not in used_paths:
