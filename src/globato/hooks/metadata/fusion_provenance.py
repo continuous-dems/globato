@@ -221,7 +221,7 @@ class FusionProvenance(FetchHook):
         # Use the selected artifact's identity for shared dataset IDs.
         counts = Counter(sid for _, _, _, sid in selected)
         resolved = []
-        seen_ids = set()
+        seen_ids = {}
         for mod, entry, path, sid in selected:
             if counts[sid] > 1:
                 with rasterio.open(path) as src:
@@ -231,17 +231,23 @@ class FusionProvenance(FetchHook):
                 )
                 if not digest:
                     raise ValueError(
-                        f"Distinct artifacts for {sid!r} lack a contribution identity "
-                        f"on {path!r}"
+                        f"{sid!r} supplies several side-stacks, but {path!r} has no "
+                        "GLOBATO_SIDESTACK_HASH or GLOBATO_QC_HASH tag to give it a "
+                        "contribution identity. Regenerate it with side_stack or "
+                        "stack_qc, or give each branch of this file its own "
+                        "stack_partition (drop-class)."
                     )
                 sid = dataset_id(entry, side_stack=digest)
 
             if sid in seen_ids:
                 raise ValueError(
-                    f"Two distinct selected artifacts share contribution identity {sid!r}"
+                    f"{seen_ids[sid]!r} and {path!r} share contribution identity "
+                    f"{sid!r}: the same file seems to be stacked twice with the same "
+                    "processing. Remove the duplicate entry, or give each branch its "
+                    "own stack_partition (drop-class)."
                 )
 
-            seen_ids.add(sid)
+            seen_ids[sid] = path
             resolved.append((mod, entry, path, sid))
         return resolved
 
