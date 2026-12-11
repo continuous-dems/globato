@@ -113,7 +113,8 @@ class OSMLandmaskModule(FetchModule):
             f"{self.include_breakwaters}_{self.include_estuaries}_"
             f"{self.min_area_sqm}_{self.output_mode}"
         )
-        return hashlib.sha256(state.encode("utf-8")).hexdigest()
+        # Invalidate products made before per-relation multipolygon assembly.
+        return hashlib.sha256((state + "_mp1").encode("utf-8")).hexdigest()
 
     def _get_area_sqm(self, poly):
         lat = poly.centroid.y
@@ -140,7 +141,7 @@ class OSMLandmaskModule(FetchModule):
         suffix = "".join(parts)
         if self.min_area_sqm > 0:
             suffix += f"_m{int(self.min_area_sqm)}"
-        return f"_{suffix}" if suffix else ""
+        return f"_{suffix}_mp1" if suffix else "_mp1"
 
     def run(self):
         if not self.wgs_region:
@@ -458,6 +459,10 @@ class OSMLandmaskModule(FetchModule):
                     else water_lines
                 )
 
+                # Assemble each multipolygon independently: adjacent or overlapping
+                # relations can reuse boundary ways, which break pooled linemerge.
+                multipolygon = tags.get("type") == "multipolygon"
+                outer_lines = [] if multipolygon else target_lines
                 for member in rel.get("members", []):
                     if member.get("type") == "way" and "geometry" in member:
                         coords = [(pt["lon"], pt["lat"]) for pt in member["geometry"]]
@@ -479,7 +484,10 @@ class OSMLandmaskModule(FetchModule):
                                 if line.is_closed and len(coords) >= 4:
                                     target_polys.append(Polygon(coords))
                                 else:
-                                    target_lines.append(line)
+                                    outer_lines.append(line)
+
+                if multipolygon and outer_lines:
+                    target_polys.extend(polygonize(linemerge(outer_lines)))
 
             for way in ways:
                 way_id = way.get("id")
