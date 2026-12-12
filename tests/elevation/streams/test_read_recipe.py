@@ -1,9 +1,4 @@
-"""Regression tests for Globato's Recipe-backed streaming API.
-
-Place in globato/tests/test_api_read_recipe.py (or the equivalent test folder).
-These tests use the public read() entry point and capture Recipe.compile(), so
-no network access, HDF5 reader installation, or data downloads are needed.
-"""
+"""Regression tests for Globato's Recipe-backed streaming API."""
 
 from types import SimpleNamespace
 
