@@ -156,3 +156,103 @@ def test_multipolygons_with_shared_outer_way(module, tmp_path, output_mode):
     assert classes_at(0.4, 0.8) == water
     assert classes_at(0.25, 0.35) == {"land"}  # island
     assert classes_at(0.85, 0.55) == {"land"}
+
+
+def test_strict_topology_does_not_publish_network_fallback(tmp_path, monkeypatch):
+    module = om.OSMLandmaskModule(
+        src_region=Region.from_list([-71.14, -70.77, 42.73, 42.86]),
+        outdir=str(tmp_path),
+        output_mode="topology",
+        allow_fallback=False,
+    )
+    monkeypatch.setattr(module, "_fetch_osm", lambda region: None)
+    with pytest.raises(RuntimeError, match="fallback is disabled"):
+        module.run()
+    assert not list(tmp_path.rglob("*.geojson"))
+
+
+def test_strict_inland_topology(tmp_path, monkeypatch):
+    module = om.OSMLandmaskModule(
+        src_region=Region.from_list(REGION),
+        outdir=str(tmp_path),
+        output_mode="topology",
+        allow_fallback=False,
+    )
+    monkeypatch.setattr(om, "gmrt_fetch_point", lambda **kwargs: "50")
+    raw = tmp_path / "raw.json"
+    raw.write_text(
+        json.dumps(
+            {
+                "elements": [
+                    _way(
+                        1,
+                        _ring(0.1, 0.4, 0.9, 0.6),
+                        {"natural": "water", "water": "river"},
+                    )
+                ]
+            }
+        )
+    )
+    out = tmp_path / "mask.geojson"
+    module._polygonize(str(raw), str(out), REGION)
+    mask = gpd.read_file(out)
+    assert set(mask["class"]) == {"land", "river"}
+    assert not mask[mask["class"] == "river"].geometry.is_empty.any()
+    monkeypatch.setattr(om, "gmrt_fetch_point", lambda **kwargs: None)
+    with pytest.raises(RuntimeError, match="background could not be classified"):
+        module._polygonize(str(raw), str(tmp_path / "bad.geojson"), REGION)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"elements": [], "remark": "runtime error"},
+        {"elements": [{"type": "way", "id": 1, "tags": {"water": "river"}}]},
+    ],
+)
+def test_strict_osm_rejects_incomplete_response(tmp_path, monkeypatch, payload):
+    module = om.OSMLandmaskModule(
+        src_region=Region.from_list(REGION),
+        outdir=str(tmp_path),
+        output_mode="topology",
+        allow_fallback=False,
+    )
+    raw = tmp_path / "raw.json"
+    raw.write_text(json.dumps(payload))
+    monkeypatch.setattr(om, "gmrt_fetch_point", lambda **kwargs: "50")
+    monkeypatch.setattr(module, "_fetch_osm", lambda region: str(raw))
+    with pytest.raises(ValueError, match="Incomplete OSM"):
+        module.run()
+    assert not list(tmp_path.rglob("*.geojson"))
+
+
+def test_strict_topology_uses_separate_cache(tmp_path):
+    args = {
+        "src_region": Region.from_list(REGION),
+        "outdir": str(tmp_path),
+        "output_mode": "topology",
+    }
+    ordinary = om.OSMLandmaskModule(**args)
+    strict = om.OSMLandmaskModule(**args, allow_fallback=False)
+    assert ordinary._generate_cache_key() != strict._generate_cache_key()
+    assert ordinary._get_filename_suffix() != strict._get_filename_suffix()
+
+
+def test_strict_topology_uses_exact_extent(tmp_path, monkeypatch):
+    monkeypatch.setattr(om, "gmrt_fetch_point", lambda **kwargs: "50")
+
+    def fetch(self, region):
+        path = tmp_path / "osm.json"
+        path.write_text('{"elements": []}')
+        return str(path)
+
+    monkeypatch.setattr(om.OSMLandmaskModule, "_fetch_osm", fetch)
+    for east in (1.0, 2.0):
+        module = om.OSMLandmaskModule(
+            src_region=Region.from_list([0.0, east, 0.0, 1.0]),
+            outdir=str(tmp_path),
+            output_mode="topology",
+            allow_fallback=False,
+        )
+        module.run()
+        assert gpd.read_file(module.results[0]["dst_fn"]).total_bounds[2] == east

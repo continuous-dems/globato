@@ -308,3 +308,70 @@ When committing a change that invalidates cached scientific products, bump
 `RIVER_SCIENTIFIC_PRODUCTS` in `src/globato/bathy/science/shared/identity.py`.
 For a change that invalidates the cached canonical domain, bump
 `RIVER_CANONICAL_DOMAIN` there.
+
+## Generate guidance in a recipe
+
+Place `river_source` after `multi_stack` or after the pair `side_stack` and
+`stack_combine`, before interpolation. It needs one finalized measured
+MultiStack. Repeated references to that file are fine. A missing or invalid
+declared stack, or two different finalized stacks, stops the run.
+
+River reads the elevations, counts and weights described above. It returns
+the original entries and leaves the measured stack, fusion state and Ordinary
+interpolation unchanged. Omit the hook to disable River.
+
+To replay a finished stack, replace the path below with a real input.
+Use the same hook block in a stacking recipe.
+
+```yaml
+region: "-71.1399993195/-70.77/42.7300133627/42.8599992939"
+modules:
+  - module: local_fs
+    args:
+      path: /absolute/path/to/measured.tif
+global_hooks:
+  - name: river_source
+    args:
+      working_crs: EPSG:32619
+      vertical_epsg: 5703
+      resolution_m: 10
+      source_aoi: "-71.14/-70.77/42.73/42.86"
+      solve_domain: "-71.14/-70.77/42.73/42.86"
+      osm_resolution: 0.00008983111749910169
+      osm_margin_cells: 72
+```
+
+Run `globato run recipe.yaml --outdir ./river_review --shared-cache ./cache`.
+Choose the projected metre CRS, resolution, OSM increment in degrees and
+margin in cells for your region. The recipe region defines the export.
+`source_aoi` defaults to that region in geographic degrees and must enclose it.
+The solve bounds and seed follow the prepared-input rules above. The recipe
+defaults to `exclude_measured_from_source: false` to retain modeled overlap
+for later use. The standalone command still defaults to true.
+
+Fetchez 0.14.0 or newer acquires NHDPlus HR flowlines and areas with
+`arcgis_features` and requests classified `osm_landmask` topology with
+`allow_fallback: false`. The NHD bounds default to a 2 km halo around
+`source_aoi`. Supply `nhd_aoi` to override them. To work offline, supply
+absolute paths for both `nhd_flowlines` and `nhd_areas`, plus `osm_topology`.
+Either the NHD pair or OSM can also be supplied independently. A valid inland
+response can lack coastline. If background classification needs GMRT, the
+elevation must be finite. Acquisition errors stop the hook.
+
+The run catalog always receives `river_request` and `river_run` on success.
+A ready result also publishes `river_source`, `river_support` and
+`river_source_record`. For `not_applicable`, inspect the reason in
+`prepared_run.json`. No guidance enters the DEM at this stage.
+
+`output` defaults to `river` under the tile directory. Its sibling
+`river-inputs` holds resolved requests and ancillary work. Use a separate
+output per tile. When the hook executes again, it verifies the completed
+run before reuse. Changed inputs, damaged products or incomplete runs need
+a fresh output directory. For VRT measurements this check reads the pixels
+as well as the descriptor. Keep backing files stable throughout a run.
+
+Fetchez refresh updates discovery. Existing acquired files may still be
+reused. For fresh data without replacing prior downloads, use new output
+and shared-cache directories. Explicit recipe-context overwrite can replace
+acquired files. It does not reset the prepared output. CLI batch resume
+can skip a completed tile entirely. Use `--no-resume` to execute it again.

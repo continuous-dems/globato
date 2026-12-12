@@ -17,6 +17,7 @@ import json
 import math
 import hashlib
 
+from filelock import FileLock
 import numpy as np
 from pyogrio.raw import write
 import shapely
@@ -27,7 +28,7 @@ from shapely.ops import linemerge, unary_union, polygonize
 from fetchez.modules import FetchModule
 from fetchez.core import Fetch, urlencode, CUDEM_USER_AGENT
 from fetchez.cli import cli_opts
-from fetchez.utils import str2bool
+from fetchez.utils import atomic_output, str2bool
 
 from fetchez.modules.gmrt import gmrt_fetch_point
 
@@ -51,6 +52,7 @@ HEADERS = {
     include_breakwaters="If True, returns man-made breakwaters, piers, and groynes as land.",
     output_mode="binary (landmask) or topology (all classes included in output, includes all options).",
     min_area_sqm="Minimum area in square meters for a waterbody to be carved out.",
+    allow_fallback="Allow a synthetic land or ocean rectangle if OSM fails.",
 )
 class OSMLandmaskModule(FetchModule):
     """Fetches OSM Coastline data and polygonizes it into a classified topological mask."""
@@ -72,6 +74,7 @@ class OSMLandmaskModule(FetchModule):
         include_estuaries=True,
         min_area_sqm=0,
         output_mode="binary",
+        allow_fallback=True,
         **kwargs,
     ):
         super().__init__(name="osm_landmask", **kwargs)
@@ -95,6 +98,10 @@ class OSMLandmaskModule(FetchModule):
 
         self.min_area_sqm = float(min_area_sqm)
         self.output_mode = str(output_mode).lower()
+        self.allow_fallback = str2bool(allow_fallback)
+        # Strict runs check the exact on-disk product under its lock. A cached
+        # discovery entry could bypass that check or point at a removed file.
+        self.cache_discovery = self.allow_fallback
         self.headers = HEADERS
 
         if self.output_mode == "topology":
@@ -113,6 +120,8 @@ class OSMLandmaskModule(FetchModule):
             f"{self.include_breakwaters}_{self.include_estuaries}_"
             f"{self.min_area_sqm}_{self.output_mode}"
         )
+        if not self.allow_fallback:
+            state += "_strict2"
         # Invalidate products made before per-relation multipolygon assembly.
         return hashlib.sha256((state + "_mp1").encode("utf-8")).hexdigest()
 
@@ -141,6 +150,8 @@ class OSMLandmaskModule(FetchModule):
         suffix = "".join(parts)
         if self.min_area_sqm > 0:
             suffix += f"_m{int(self.min_area_sqm)}"
+        if not self.allow_fallback:
+            suffix += "_strict2"
         return f"_{suffix}_mp1" if suffix else "_mp1"
 
     def run(self):
@@ -153,35 +164,41 @@ class OSMLandmaskModule(FetchModule):
         out_name = f"osm_landmask_{w}_{s}_{e}_{n}{suffix}.geojson"
         out_path = os.path.join(self._outdir, out_name)
 
-        if os.path.exists(out_path):
-            logger.info(f"[OSM] Using existing landmask: {out_path}")
-            self.add_entry_to_results(f"file://{out_name}", out_path, "osm_landmask")
-            return self
+        if self.allow_fallback:
+            if not os.path.exists(out_path):
+                self._generate(out_path)
+        else:
+            os.makedirs(self._outdir, exist_ok=True)
+            with FileLock(out_path + ".lock", timeout=300):
+                if self.overwrite or not os.path.exists(out_path):
+                    with atomic_output(out_path) as temporary:
+                        temporary.unlink()  # Let the GeoJSON driver create it.
+                        self._generate(str(temporary))
+                        if not temporary.stat().st_size:
+                            raise RuntimeError("Empty OSM topology output")
 
+        if os.path.exists(out_path):
+            self.add_entry_to_results(f"file://{out_name}", out_path, "osm_landmask")
+        return self
+
+    def _generate(self, out_path):
         logger.info(f"[OSM] Fetching coastline for {self.wgs_region}...")
         osm_xml = self._fetch_osm(self.wgs_region)
-
-        if not osm_xml or os.path.getsize(osm_xml) < 100:
-            self._handle_fallback(out_path, self.wgs_region)
-        else:
-            logger.info("[OSM] Polygonizing and classifying coastline...")
+        try:
+            if not osm_xml or (self.allow_fallback and os.path.getsize(osm_xml) < 100):
+                self._handle_fallback(out_path, self.wgs_region)
+                return
             try:
                 self._polygonize(osm_xml, out_path, self.wgs_region)
-                logger.info(f"[OSM] Generated multi-class topological mask: {out_path}")
-            except Exception as e:
-                logger.error(f"[OSM] Polygonization failed: {e}")
+            except Exception as exc:
+                if not self.allow_fallback:
+                    raise
+                logger.error(f"[OSM] Polygonization failed: {exc}")
                 if not os.path.exists(out_path):
                     self._handle_fallback(out_path, self.wgs_region)
-
-        if osm_xml and os.path.exists(osm_xml):
-            os.remove(osm_xml)
-
-        if os.path.exists(out_path):
-            self.add_entry_to_results(
-                f"file://{os.path.basename(out_path)}", out_path, "osm_landmask"
-            )
-
-        return self
+        finally:
+            if osm_xml and os.path.exists(osm_xml):
+                os.remove(osm_xml)
 
     def _fetch_osm(self, region):
         w, e, s, n = region
@@ -248,7 +265,12 @@ class OSMLandmaskModule(FetchModule):
         suffix = self._get_filename_suffix()
         dest = os.path.join(self._outdir, f"temp_osm_{w}_{s}_{e}_{n}{suffix}.json")
         f = Fetch(url, headers=HEADERS)
-        if f.fetch_file(dest, method="GET", verbose=False) == 0:
+        if (
+            f.fetch_file(
+                dest, method="GET", verbose=False, overwrite=not self.allow_fallback
+            )
+            == 0
+        ):
             return dest
         return None
 
@@ -294,11 +316,19 @@ class OSMLandmaskModule(FetchModule):
         try:
             pt = poly.centroid
             val = float(gmrt_fetch_point(latitude=pt.y, longitude=pt.x))
+            if not self.allow_fallback and not math.isfinite(val):
+                raise ValueError("Nonfinite GMRT elevation")
             return val >= 0
-        except Exception:
+        except Exception as exc:
+            if not self.allow_fallback:
+                raise RuntimeError(
+                    "OSM topology background could not be classified"
+                ) from exc
             return False
 
     def _handle_fallback(self, dst_file, region):
+        if not self.allow_fallback:
+            raise RuntimeError("OSM topology is unavailable and fallback is disabled")
         w, e, s, n = region
         cx, cy = (w + e) / 2, (s + n) / 2
         is_land = False
@@ -356,12 +386,28 @@ class OSMLandmaskModule(FetchModule):
         try:
             with open(osm_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            if not self.allow_fallback and (
+                not isinstance(data.get("elements"), list)
+                or data.get("remark")
+                or "error" in data
+            ):
+                raise ValueError("Incomplete OSM response")
 
             coast_relation_member_ids = set()
             water_relation_member_ids = set()
             relations, ways = [], []
 
             for element in data.get("elements", []):
+                if not self.allow_fallback:
+                    # The query requests full geometry for ways and relation members.
+                    if element.get("type") == "relation" and not element.get("members"):
+                        raise ValueError("Incomplete OSM relation")
+                    parts = element.get("members", [element])
+                    if any(
+                        part.get("type") == "way" and len(part.get("geometry", [])) < 2
+                        for part in parts
+                    ):
+                        raise ValueError("Incomplete OSM way geometry")
                 if element.get("type") == "relation":
                     relations.append(element)
                     tags = element.get("tags", {})
@@ -587,6 +633,8 @@ class OSMLandmaskModule(FetchModule):
                             breakwater_polys.append(Polygon(coords))
 
         except Exception as e:
+            if not self.allow_fallback:
+                raise
             logger.error(f"Failed to parse OSM JSON natively: {e}")
             self._handle_fallback(dst_file, region)
             return
