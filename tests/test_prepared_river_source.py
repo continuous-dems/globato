@@ -174,6 +174,7 @@ def test_prepared_river_source_and_settings_cache(tmp_path):
 
 def test_prepared_river_resume_checks_versions_and_receipts(tmp_path, monkeypatch):
     from dataclasses import replace
+    from rasterio.shutil import copy as copy_raster
 
     from globato.bathy.science.shared import identity, prepared
 
@@ -182,6 +183,13 @@ def test_prepared_river_resume_checks_versions_and_receipts(tmp_path, monkeypatc
         "out_dir": tmp_path / "out",
         "cache_root": tmp_path / "cache",
     }
+
+    request = options["inputs_file"]
+    config = json.loads(request.read_text())
+    source = tmp_path / config["measured_values"]
+    copy_raster(source, tmp_path / "measured.vrt", driver="VRT")
+    config["measured_values"] = "measured.vrt"
+    request.write_text(json.dumps(config))
     first = prepared.run_prepared(**options)
     assert first["status"] == "ready"
     assert prepared.run_prepared(**options, resume=True) == first
@@ -201,6 +209,12 @@ def test_prepared_river_resume_checks_versions_and_receipts(tmp_path, monkeypatc
         report_path.write_text(json.dumps({**first, "output_receipts": receipts}))
         with pytest.raises(ValueError, match="missing output receipts"):
             prepared.run_prepared(**options, resume=True)
+
+    report_path.write_text(json.dumps(first))
+    with rasterio.open(source, "r+") as ds:
+        ds.write(ds.read(1) + 1, 1)
+    with pytest.raises(ValueError, match="use a new output directory"):
+        prepared.run_prepared(**options, resume=True)
 
 
 def test_prepared_river_rejects_incompatible_vertical_datum(tmp_path):
@@ -789,3 +803,180 @@ def test_successful_estuary_cut_excludes_all_explicit_ocean(tmp_path):
         marine = read_water_domain(receipts["marine_water_mask"]["path"], support)
         assert marine.any()
         assert not np.any((support.read(1) == 1) & marine)
+
+
+@pytest.mark.parametrize("mode", ["local", "acquired", "no_support", "disabled"])
+def test_river_recipe_publication(tmp_path, requests_mock, monkeypatch, mode):
+    from pathlib import Path
+
+    from fetchez.core import FetchContext
+    from fetchez.recipe import Recipe, RecipeContext
+    from fetchez.spatial import Region
+
+    from globato.bathy.science.shared.prepared import run_prepared
+    from globato.hooks.rasters.river_source import NHD_SERVICE
+    from globato.hooks.sinks.multi_stack import MULTISTACK_BANDS
+    from globato.modules import osm_landmask as om
+
+    request = _write_reach_inputs(tmp_path)
+    config = json.loads(request.read_text())
+    network = tmp_path / config["network"]
+    flowlines = gpd.read_file(network, layer="graph_edges")[
+        ["from_node", "to_node", "stream_order", "geometry"]
+    ]
+    areas = gpd.read_file(network, layer="nhdarea_clip")
+    if mode == "no_support":
+        areas["ftype"] = 445
+    local = {}
+    for role, layer, frame in (
+        ("nhd_flowlines", 3, flowlines),
+        ("nhd_areas", 8, areas),
+    ):
+        path = tmp_path / f"{role}.geojson"
+        frame.to_crs(4326).assign(OBJECTID=1).to_file(path)
+        local[role] = str(path)
+        if mode == "acquired":
+            payload = json.loads(path.read_text())
+
+            def query(request, context, features=payload):
+                if "returnidsonly" in request.qs:
+                    return {"objectIdFieldName": "OBJECTID", "objectIds": [1]}
+                assert request.qs["objectids"] == ["1"]
+                return features
+
+            requests_mock.get(f"{NHD_SERVICE}/{layer}/query", json=query)
+
+    topology = tmp_path / "topology.geojson"
+    channel = areas.to_crs(4326).assign(**{"class": "river"})
+    channel.to_crs(4269).to_file(topology)
+    local["osm_topology"] = str(topology)
+    if mode == "acquired":
+        monkeypatch.setattr(om, "gmrt_fetch_point", lambda **kwargs: "50")
+        requests_mock.get(
+            om.OSM_API,
+            json={
+                "elements": [
+                    {
+                        "type": "way",
+                        "id": 1,
+                        "tags": {"natural": "water", "water": "river"},
+                        "geometry": [
+                            {"lon": x, "lat": y}
+                            for x, y in channel.geometry.iloc[0].exterior.coords
+                        ],
+                    }
+                ]
+            },
+        )
+
+    stack = tmp_path / "stack.tif"
+    with rasterio.open(tmp_path / config["measured_values"]) as src:
+        z, w = src.read()
+        with rasterio.open(
+            stack, "w", **{**src.profile, "count": len(MULTISTACK_BANDS)}
+        ) as dst:
+            dst.descriptions = MULTISTACK_BANDS
+            dst.write(z, 1)
+            dst.write(np.where(z != src.nodata, 1, src.nodata).astype("float32"), 2)
+            dst.write(w, 3)
+            dst.update_tags(**src.tags())
+    original = stack.read_bytes()
+    output = tmp_path / "river-model"
+    args = {
+        "working_crs": config["working_crs"],
+        "source_aoi": config["source_aoi"],
+        "nhd_aoi": config["source_aoi"],
+        "solve_domain": config["solve_domain"],
+        "resolution_m": 10,
+        "osm_resolution": 0.00005,
+        "osm_margin_cells": 2,
+        "output": str(output),
+    }
+    if mode != "acquired":
+        args.update(local)
+    recipe = Recipe.from_dict(
+        {
+            "region": config["aoi"],
+            "modules": [{"module": "local_fs", "args": {"path": str(stack)}}],
+            "global_hooks": (
+                [] if mode == "disabled" else [{"name": "river_source", "args": args}]
+            ),
+        }
+    )
+
+    def execute():
+        region = Region.from_list(list(map(float, config["aoi"].split("/"))))
+        region.srs = "EPSG:4326"
+        plan = recipe.compile(
+            RecipeContext(
+                region=region,
+                outdir=tmp_path / "recipe",
+                tile_dir=tmp_path / "recipe",
+                shared_cache=tmp_path / "cache",
+            )
+        )
+        context = FetchContext(plan=plan)
+        entries = plan.execute(context=context)
+        assert [Path(e["dst_fn"]) for _, e in entries] == [stack]
+        assert stack.read_bytes() == original
+        return context
+
+    context = execute()
+    if mode == "disabled":
+        assert not output.exists()
+        assert requests_mock.call_count == 0
+        return
+    report = json.loads((output / "prepared_run.json").read_text())
+    assert Path(context.artifacts.get("river_run").path).is_file()
+    if mode == "no_support":
+        assert report["status"] == "not_applicable"
+        assert report["accepted_source"] is None
+        assert set(context.artifacts.names()) == {"river_request", "river_run"}
+        assert requests_mock.call_count == 0
+        return
+    assert report["status"] == "ready"
+    assert report["accepted_source"]["pixel_count"] > 0
+    for name in ("river_source", "river_support", "river_source_record"):
+        assert Path(context.artifacts.get(name).path).is_file()
+    prepared = run_prepared(
+        inputs_file=Path(context.artifacts.get("river_request").path),
+        out_dir=tmp_path / "standalone",
+        cache_root=tmp_path / "standalone-cache",
+    )
+    for key in ("elevation", "support", "river_domain_mask", "marine_water_mask"):
+        assert stable_raster_data_identity(
+            prepared["output_receipts"][key]["path"]
+        ) == stable_raster_data_identity(report["output_receipts"][key]["path"])
+    if mode == "acquired":
+        assert requests_mock.call_count == 5
+    else:
+        assert requests_mock.call_count == 0
+    hits = requests_mock.call_count
+    execute()
+    assert requests_mock.call_count == hits
+    assert json.loads((output / "prepared_run.json").read_text()) == report
+
+
+def test_completed_stack_requires_one_valid_product(tmp_path):
+    from globato.hooks.rasters.river_source import _completed_stack
+    from globato.hooks.sinks.multi_stack import MULTISTACK_BANDS
+
+    a, b = tmp_path / "a.tif", tmp_path / "b.tif"
+    for path in (a, b):
+        with rasterio.open(
+            path,
+            "w",
+            width=1,
+            height=1,
+            count=len(MULTISTACK_BANDS),
+            dtype="float32",
+            transform=rasterio.transform.from_origin(1, 2, 1, 1),
+        ) as dst:
+            dst.descriptions = MULTISTACK_BANDS
+    one = (None, {"artifacts": {"multi_stack": a}})
+    assert _completed_stack([one, one]) == a
+    with pytest.raises(ValueError, match="exactly one"):
+        _completed_stack([one, (None, {"dst_fn": b})])
+    b.unlink()
+    with pytest.raises(ValueError, match="MultiStack"):
+        _completed_stack([one, (None, {"artifacts": {"multi_stack": b}})])

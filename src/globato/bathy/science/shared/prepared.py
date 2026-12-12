@@ -282,6 +282,7 @@ def run_prepared(
             raise ValueError(
                 "Supply a finalized MultiStack or a prepared elevation raster"
             )
+        is_vrt = measured.driver == "VRT"
         native_stack = is_finalized_multistack(measured)
         band_count = 3 if native_stack else 1
         if (
@@ -318,13 +319,24 @@ def run_prepared(
         algorithm_versions["river_domain_preparation"] = (
             RIVER_DOMAIN_PREPARATION_VERSION
         )
+    # A VRT's XML can stay unchanged while the underlying stack changes.
+    # The completed-run shortcut precedes the science cache's pixel check.
+    resume_inputs = inputs.copy()
+    if is_vrt:
+        pixels = identity.stable_raster_data_identity(measured_path)
+        if pixels["kind"] != "raster_data":
+            raise ValueError("Cannot read measured VRT pixels")
+        resume_inputs["measured_values"] = {
+            **inputs["measured_values"],
+            "pixels": pixels,
+        }
     run_identity = identity.canonical_fingerprint(
         {
             "schema": "BathyPreparedRun/v1",
             "execution_version": PREPARED_EXECUTION_VERSION,
             "algorithm_versions": algorithm_versions,
             "configuration": config,
-            "inputs": inputs,
+            "inputs": resume_inputs,
         }
     )
     output.mkdir(parents=True, exist_ok=True)
