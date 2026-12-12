@@ -99,3 +99,60 @@ def test_temp_download_name_uses_north_edge(module, monkeypatch):
     monkeypatch.setattr(om, "Fetch", FakeFetch)
     module._fetch_osm([0.0, 1.0, 0.25, 0.75])
     assert names[0].split("/")[-1].startswith("temp_osm_0.0_0.25_1.0_0.75")
+
+
+@pytest.mark.parametrize("output_mode", ["topology", "binary"])
+def test_multipolygons_with_shared_outer_way(module, tmp_path, output_mode):
+    """Shared outer ways must not prevent either water polygon from closing."""
+    module.output_mode = output_mode
+
+    def member(ref, coords, role="outer"):
+        return {
+            "type": "way",
+            "ref": ref,
+            "role": role,
+            "geometry": [{"lon": x, "lat": y} for x, y in coords],
+        }
+
+    shared = member(1, [(0.1, 0.2), (0.5, 0.2)])
+    relations = []
+    # Two overlapping tidal polygons reuse their bottom boundary.
+    for ident, top in [(10, 0.7), (20, 0.9)]:
+        members = [
+            shared,
+            member(ident + 1, [(0.5, 0.2), (0.5, top)]),
+            member(ident + 2, [(0.5, top), (0.1, top)]),
+            member(ident + 3, [(0.1, top), (0.1, 0.2)]),
+        ]
+        if ident == 10:
+            members.append(member(14, _ring(0.2, 0.3, 0.3, 0.4), "inner"))
+        relations.append(
+            {
+                "type": "relation",
+                "id": ident,
+                "tags": {
+                    "type": "multipolygon",
+                    "natural": "water",
+                    "water": "river",
+                    "tidal": "yes",
+                },
+                "members": members,
+            }
+        )
+
+    raw = tmp_path / "osm.json"
+    raw.write_text(json.dumps({"elements": relations}))
+    out = tmp_path / "mask.geojson"
+    module._polygonize(str(raw), str(out), REGION)
+    mask = gpd.read_file(out)
+    assert mask.is_valid.all()
+
+    def classes_at(x, y):
+        point = gpd.points_from_xy([x], [y])[0]
+        return set(mask.loc[mask.covers(point), "class"])
+
+    water = {"estuary"} if output_mode == "topology" else set()
+    assert classes_at(0.4, 0.45) == water
+    assert classes_at(0.4, 0.8) == water
+    assert classes_at(0.25, 0.35) == {"land"}  # island
+    assert classes_at(0.85, 0.55) == {"land"}
