@@ -29,16 +29,29 @@ def test_packaged_presets_pass(preset):
 def test_stack_qc_must_read_the_side_stack_artifact():
     config = copy.deepcopy(_config("mrs-globato-stack-qc-crm"))
     hook = next(h for h in config["global_hooks"] if h["name"] == "stack_qc")
+
     hook.setdefault("args", {})["source_artifact"] = "other"
+
     ok, errors = GlobatoDEMSchema().run(config)
+
     assert not ok
-    assert "stack_qc.source_artifact must match side_stack artifact" in errors
+    assert any(
+        "source_artifact 'other' does not match upstream artifact 'side-stack'" in error
+        for error in errors
+    )
 
 
 def test_stack_combine_must_read_the_stack_qc_output():
     config = copy.deepcopy(_config("mrs-globato-stack-qc-crm"))
     hook = next(h for h in config["global_hooks"] if h["name"] == "stack_combine")
+
     hook["args"]["source_artifact"] = "side-stack"
+
     ok, errors = GlobatoDEMSchema().run(config)
+
     assert not ok
-    assert "stack_combine.source_artifact does not match upstream artifact" in errors
+    assert any(
+        "stack_combine.source_artifact must match" in error
+        and "'qc-side-stack'" in error
+        for error in errors
+    )
