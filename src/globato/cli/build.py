@@ -156,8 +156,8 @@ class GlobatoPipelineExecutor(PipelineExecutor):
 @click.option(
     "-P",
     "--t-srs",
-    default="EPSG:4326",
-    show_default=True,
+    # default="EPSG:4326",
+    # show_default=True,
     help="Target CRS.",
 )
 @click.option(

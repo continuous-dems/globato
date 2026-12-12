@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `multi_stack` dataset ids include an entry's `contribution_id` when it has one; ids of other entries are unchanged.
 
 ### FIXED
+* Fixed build cli's default target_srs to be None so it doesn't override what is specified in the preset.
 * Corrected `globato-dem` artifact-chain validation to avoid incorrectly comparing a QC stage's input artifact against its own output when validating sequential QC stages.
 * `side_stack` added point chunks that revisit cells by overwriting them, losing earlier soundings; it now adds them. Its cache key also includes the source's processing identity (CRS, module hooks and their arguments, weights), so changing any of these rebuilds the side-stack (cache version 3, so older caches are rebuilt once). It also checks the input CRS and grid and publishes the cache file under a lock.
 * `ms_binary_cudem` left the coarsest tier without a weight, and raised IndexError, when the given weights ended in 0 with fewer entries than tiers (e.g. `[0, 0, 0]` for four resolutions).

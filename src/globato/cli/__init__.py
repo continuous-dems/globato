@@ -97,7 +97,7 @@ def cli(verbose, quiet):
     \b
     Build a recipe to generate a custom DEM from scratch with the build command,
     or use a curated builtin or custom recipe to construct a DEM for your region
-    and specifications with the make command.
+    and specifications with the run command.
     """
 
     # logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
