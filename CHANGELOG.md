@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2 - 12-13-2026]
+
 ### ADDED
 * Added the `fusion_consistency` collection-stage hook for observation-based quality control of SideStack FusionStates, using independent survey comparisons without generating interpolated reference DEMs.
 * Added survey-aware internal and external consistency evaluation, including leave-one-out references, adaptive residual scoring, spatial support, and protection of internally corroborated observations.
