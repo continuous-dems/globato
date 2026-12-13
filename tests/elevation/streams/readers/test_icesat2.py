@@ -1104,16 +1104,14 @@ def test_a_failed_lookup_raises(tmp_path, aux_search):
         reader.fetch_atlxx(reader.fn, "ATL08")
 
 
-def test_no_aux_granule_at_all_is_not_an_error(tmp_path, aux_search, cap_globato):
+def test_no_aux_granule_at_all_is_not_an_error(tmp_path, aux_search, caplog):
     """Open ocean has no ATL08, and most of the world no ATL24: read without them."""
     reader = _reader(tmp_path)
 
-    with cap_globato.at_level(
-        logging.WARNING, logger="globato.streams.readers.icesat2"
-    ):
+    with caplog.at_level(logging.WARNING, logger="globato.streams.readers.icesat2"):
         assert reader.fetch_atlxx(reader.fn, "ATL08") is None
         assert reader.fetch_atlxx(reader.fn, "ATL24") is None
-    assert [r for r in cap_globato.records if r.levelno >= logging.WARNING] == []
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
 def test_a_downloaded_aux_granule_is_returned(tmp_path, aux_search):
@@ -1144,20 +1142,18 @@ def test_a_failed_download_raises_and_leaves_no_partial_file(
     assert not (tmp_path / ATL08).exists()
 
 
-def test_a_corrupt_cached_file_is_fetched_again(tmp_path, aux_search, cap_globato):
+def test_a_corrupt_cached_file_is_fetched_again(tmp_path, aux_search, caplog):
     """A file an interrupted download left in the cache used to be reused every time."""
     (tmp_path / ATL08).write_bytes(b"partial")
     aux_search.found = ATL08
     reader = _reader(tmp_path)
 
-    with cap_globato.at_level(
-        logging.WARNING, logger="globato.streams.readers.icesat2"
-    ):
+    with caplog.at_level(logging.WARNING, logger="globato.streams.readers.icesat2"):
         found = reader.fetch_atlxx(reader.fn, "ATL08")
 
     assert found == str(tmp_path / ATL08)
     assert h5py.is_hdf5(found)
-    assert "fetching it again" in cap_globato.text
+    assert "fetching it again" in caplog.text
 
 
 def test_a_corrupt_file_outside_the_cache_is_ignored_not_deleted(tmp_path, aux_search):
@@ -1199,54 +1195,48 @@ def test_an_aux_failure_stops_reading_the_granule(tmp_path, aux_search):
 # ---------------------------------------------------------------------------
 
 
-def _warnings(cap_globato):
-    return [r.getMessage() for r in cap_globato.records if r.levelno == logging.WARNING]
+def _warnings(caplog):
+    return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
 
 
 @pytest.mark.parametrize("strict_aux", [False, "false"])
 def test_without_strict_aux_a_failed_lookup_warns_and_finds_nothing(
-    tmp_path, aux_search, cap_globato, strict_aux
+    tmp_path, aux_search, caplog, strict_aux
 ):
     aux_search.run_error = RuntimeError("no network")
     reader = _reader(tmp_path, strict_aux=strict_aux)
 
-    with cap_globato.at_level(
-        logging.WARNING, logger="globato.streams.readers.icesat2"
-    ):
+    with caplog.at_level(logging.WARNING, logger="globato.streams.readers.icesat2"):
         assert reader.fetch_atlxx(reader.fn, "ATL08") is None
-    assert any("Looking up the ATL08" in m for m in _warnings(cap_globato))
+    assert any("Looking up the ATL08" in m for m in _warnings(caplog))
 
 
 def test_without_strict_aux_a_failed_download_warns_and_leaves_no_file(
-    tmp_path, aux_search, cap_globato
+    tmp_path, aux_search, caplog
 ):
     aux_search.found = ATL08
     aux_search.download = staticmethod(lambda path: -1)
     reader = _reader(tmp_path, strict_aux=False)
 
-    with cap_globato.at_level(
-        logging.WARNING, logger="globato.streams.readers.icesat2"
-    ):
+    with caplog.at_level(logging.WARNING, logger="globato.streams.readers.icesat2"):
         assert reader.fetch_atlxx(reader.fn, "ATL08") is None
-    assert any("Downloading" in m for m in _warnings(cap_globato))
+    assert any("Downloading" in m for m in _warnings(caplog))
     assert not (tmp_path / ATL08).exists()
 
 
 def test_without_strict_aux_an_unreadable_atl08_warns_and_changes_nothing(
-    tmp_path, offline, cap_globato
+    tmp_path, offline, caplog
 ):
     atl08_fn = tmp_path / ATL08
     atl08_fn.write_bytes(b"not an HDF5 file")
     before = pd.DataFrame({"ph_segment_id": [1]})
 
-    with cap_globato.at_level(
-        logging.WARNING, logger="globato.streams.readers.icesat2"
-    ):
+    with caplog.at_level(logging.WARNING, logger="globato.streams.readers.icesat2"):
         after = _reader(tmp_path, strict_aux=False).apply_atl08_classifications(
             before.copy(), str(atl08_fn), "gt1l", None, None
         )
     pd.testing.assert_frame_equal(after, before)
-    assert any("Applying ATL08" in m for m in _warnings(cap_globato))
+    assert any("Applying ATL08" in m for m in _warnings(caplog))
 
 
 def _atl24_case(tmp_path, case):
@@ -1272,15 +1262,13 @@ def _atl24_case(tmp_path, case):
     "case", ["unreadable", "missing-dataset", "not-lined-up", "join-error"]
 )
 def test_without_strict_aux_an_atl24_failure_warns_and_changes_nothing(
-    tmp_path, offline, cap_globato, case
+    tmp_path, offline, caplog, case
 ):
     atl24_fn, before = _atl24_case(tmp_path, case)
 
-    with cap_globato.at_level(
-        logging.WARNING, logger="globato.streams.readers.icesat2"
-    ):
+    with caplog.at_level(logging.WARNING, logger="globato.streams.readers.icesat2"):
         after = _reader(tmp_path, strict_aux=False).apply_atl24_classifications(
             before.copy(), str(atl24_fn), "gt1l", None, None
         )
     pd.testing.assert_frame_equal(after, before)
-    assert any("strict_aux is off" in m for m in _warnings(cap_globato))
+    assert any("strict_aux is off" in m for m in _warnings(caplog))
