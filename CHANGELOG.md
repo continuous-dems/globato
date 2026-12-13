@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `stack_qc_review` hook: optional HTML review (before/after hillshades) of Stack QC results, written after the final DEM; recipes and `globato build` add it with fetchez's `ensure-hook` modifier.
 
 ### CHANGED
+* Replaced `cap_globato` in tests/conftest with `reset_logging_infrastructre` (from fetchez) for loggin compatibility in tests.
+* Updated tests that used `cap_globato` to use `caplog` directly.
 * Updated the `globato-dem` recipe schema to support optional `fusion_consistency` and `stack_qc` stages, including validation of processing order and source/output artifact chaining.
 * Refactored Fusion Consistency into separate processing, scientific scoring, grouping, and diagnostic components to simplify maintenance and testing.
 * `multi_stack` dataset ids include an entry's `contribution_id` when it has one; ids of other entries are unchanged.

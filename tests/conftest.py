@@ -2,18 +2,18 @@ import logging
 import pytest
 
 
-@pytest.fixture
-def cap_globato(caplog):
-    """Fixture to capture logs from the 'globato' logger despite propagate=False."""
-    logger = logging.getLogger("globato")
+@pytest.fixture(autouse=True)
+def reset_logging_infrastructure():
+    root_logger = logging.getLogger()
+    orig_handlers = list(root_logger.handlers)
+    orig_level = root_logger.level
 
-    # Save original propagation state
-    original_propagate = logger.propagate
+    my_logger = logging.getLogger("globato")
+    orig_propagate = my_logger.propagate
 
-    # Enable propagation so caplog can intercept the logs
-    logger.propagate = True
+    yield
 
-    yield caplog
+    root_logger.handlers = orig_handlers
+    root_logger.setLevel(orig_level)
 
-    # Restore original state after the test completes
-    logger.propagate = original_propagate
+    my_logger.propagate = orig_propagate
