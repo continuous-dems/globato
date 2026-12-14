@@ -1,4 +1,9 @@
-"""Window-local sufficient statistics; operations return new states."""
+"""
+globato.elevation.fusion.state
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Window-local sufficient statistics; operations return new states.
+"""
 
 from __future__ import annotations
 
@@ -64,14 +69,17 @@ class FusionState:
         result = FusionState(self.data - other.data)
         if np.any(result["count"] < 0):
             raise ValueError("Subset exceeds observation count")
+
         return result
 
     def reweight(self, factor):
         factor = np.asarray(factor, dtype=np.float64)
         if factor.ndim and factor.shape != self.shape:
             raise ValueError("Weight factor shape mismatch")
+
         if np.any(~np.isfinite(factor)) or np.any(factor < 0):
             raise ValueError("Weight factors must be finite and nonnegative")
+
         result = self.copy()
         for name in FUSION_BANDS:
             if name != "count":
@@ -84,6 +92,7 @@ class FusionState:
         mask = np.asarray(mask)
         if mask.dtype != bool or mask.shape != self.shape:
             raise ValueError("Expected a boolean mask matching state shape")
+
         result = self.copy()
         result.data[:, mask] = 0
         return result
@@ -141,11 +150,14 @@ def merge_fusion_states(*states):
     for state in states:
         if state is None:
             continue
+
         if not isinstance(state, FusionState):
             state = FusionState.from_mapping(state)
+
         result = state.copy() if result is None else result.add(state)
     if result is None:
         raise ValueError("At least one shaped FusionState is required")
+
     return result
 
 

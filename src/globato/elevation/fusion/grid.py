@@ -1,4 +1,9 @@
-"""Spatial contract for accumulated elevation statistics."""
+"""
+globato.elevation.fusion.grid
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Spatial contract for accumulated elevation statistics.
+"""
 
 from __future__ import annotations
 
@@ -42,12 +47,15 @@ class FusionGrid:
 
         if not isinstance(region, Region):
             region = Region.from_list(region)
+
         if not region.valid_p():
             raise ValueError("Region is invalid")
+
         x = float(parse_increments(x_inc, crs=crs))
         y = x if y_inc is None else float(parse_increments(y_inc, crs=crs))
         if not all(isfinite(v) and v > 0 for v in (x, y)):
             raise ValueError("Increments must be finite and positive")
+
         width, height, gt = region.geo_transform(x_inc=x, y_inc=y, node="grid")
         return cls(width, height, Affine.from_gdal(*gt), crs)
 
@@ -55,6 +63,7 @@ class FusionGrid:
     def from_dataset(cls, dataset):
         if hasattr(dataset, "transform"):
             return cls(dataset.width, dataset.height, dataset.transform, dataset.crs)
+
         with rasterio.open(dataset) as src:
             return cls.from_dataset(src)
 
@@ -116,8 +125,11 @@ class FusionGrid:
         errors = []
         if self.shape != other.shape:
             errors.append("grid dimensions mismatch")
+
         if self.transform != other.transform:
             errors.append("grid transform mismatch")
+
         if self.crs != other.crs:
             errors.append("CRS mismatch")
+
         return errors

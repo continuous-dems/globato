@@ -1,4 +1,9 @@
-"""Windowed GeoTIFF storage for the existing FusionState v1 format."""
+"""
+globato.elevation.fusion.storage
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Windowed GeoTIFF storage for the existing FusionState v1 format.
+"""
 
 from __future__ import annotations
 
@@ -47,8 +52,10 @@ class FusionStore:
         path = Path(path)
         if path.exists() and not overwrite:
             raise FileExistsError(path)
+
         if block_size <= 0 or block_size % 16:
             raise ValueError("GeoTIFF block size must be a positive multiple of 16")
+
         profile = grid.to_profile()
         profile.update(
             tiled=True,
@@ -62,14 +69,17 @@ class FusionStore:
             profile.update(compress=compress)
             if compress.lower() in ("lzw", "deflate", "zstd"):
                 profile.update(predictor=3)
+
         with rasterio.open(path, "w", **profile) as dst:
             for name, index in FUSION_BAND_MAP.items():
                 dst.set_band_description(index, name)
+
             dst.update_tags(**(tags or {}))
             dst.update_tags(
                 GLOBATO_DATATYPE=FUSION_STATE_DATATYPE,
                 GLOBATO_FUSION_VERSION=str(FUSION_STATE_VERSION),
             )
+
             if not sparse:
                 for _, window in dst.block_windows(1):
                     dst.write(
@@ -89,6 +99,7 @@ class FusionStore:
     def _window(self, window):
         if window is None:
             return Window(0, 0, self.grid.width, self.grid.height)
+
         x, y, w, h = window.flatten()
         if (
             any(int(v) != v for v in (x, y, w, h))
@@ -98,6 +109,7 @@ class FusionStore:
             or y + h > self.grid.height
         ):
             raise ValueError("Window must contain whole cells within grid")
+
         return window
 
     def read(self, window=None):
@@ -107,11 +119,13 @@ class FusionStore:
         window = self._window(window)
         if state.shape != (int(window.height), int(window.width)):
             raise ValueError("State shape must match write window")
+
         self.dataset.write(state.data, window=window)
 
     def update_tags(self, **tags):
         if {"GLOBATO_DATATYPE", "GLOBATO_FUSION_VERSION"} & tags.keys():
             raise ValueError("Schema tags are reserved")
+
         self.dataset.update_tags(**tags)
 
     def close(self):
@@ -130,6 +144,7 @@ def staged_output(path, *, overwrite=False):
     path = Path(path)
     if path.exists() and not overwrite:
         raise FileExistsError(path)
+
     fd, tmp = tempfile.mkstemp(prefix=f".{path.stem}-", suffix=".tif", dir=path.parent)
     os.close(fd)
     try:
