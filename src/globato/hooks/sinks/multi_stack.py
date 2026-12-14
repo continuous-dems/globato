@@ -477,6 +477,27 @@ class MultiStackAccumulator:
     def _state_from_array(data):
         return {name: data[index] for index, name in enumerate(FUSION_BANDS)}
 
+    @classmethod
+    def finalized_block(cls, state_data, ndv):
+        """Render one FusionState block in the published MultiStack schema."""
+        final = finalize_fusion_state(cls._state_from_array(state_data))
+        valid = final.valid
+
+        out = np.full(
+            (len(MULTISTACK_BANDS),) + final.z.shape,
+            ndv,
+            dtype=np.float32,
+        )
+
+        out[MULTISTACK_BAND_MAP["z"] - 1][valid] = final.z[valid]
+        out[MULTISTACK_BAND_MAP["count"] - 1][valid] = final.count[valid]
+        out[MULTISTACK_BAND_MAP["weight"] - 1][valid] = final.mean_weight[valid]
+        out[MULTISTACK_BAND_MAP["uncertainty"] - 1][valid] = final.uncertainty[valid]
+        out[MULTISTACK_BAND_MAP["stddev"] - 1][valid] = final.stddev[valid]
+        out[MULTISTACK_BAND_MAP["x"] - 1][valid] = final.x[valid]
+        out[MULTISTACK_BAND_MAP["y"] - 1][valid] = final.y[valid]
+        return out
+
     def finalize(self, ndv=-9999, *, statistics=True):
         """Derive a finalized MultiStack without mutating persisted state."""
 
@@ -507,28 +528,7 @@ class MultiStackAccumulator:
 
                 for _, window in src.block_windows(1):
                     state_data = src.read(window=window)
-                    final = finalize_fusion_state(self._state_from_array(state_data))
-                    valid = final.valid
-
-                    out = np.full(
-                        (len(MULTISTACK_BANDS),) + final.z.shape,
-                        ndv,
-                        dtype=np.float32,
-                    )
-
-                    out[MULTISTACK_BAND_MAP["z"] - 1][valid] = final.z[valid]
-                    out[MULTISTACK_BAND_MAP["count"] - 1][valid] = final.count[valid]
-                    out[MULTISTACK_BAND_MAP["weight"] - 1][valid] = final.mean_weight[
-                        valid
-                    ]
-                    out[MULTISTACK_BAND_MAP["uncertainty"] - 1][valid] = (
-                        final.uncertainty[valid]
-                    )
-                    out[MULTISTACK_BAND_MAP["stddev"] - 1][valid] = final.stddev[valid]
-                    out[MULTISTACK_BAND_MAP["x"] - 1][valid] = final.x[valid]
-                    out[MULTISTACK_BAND_MAP["y"] - 1][valid] = final.y[valid]
-
-                    dst.write(out, window=window)
+                    dst.write(self.finalized_block(state_data, ndv), window=window)
 
                 dst.update_tags(**src.tags())
                 dst.update_tags(

@@ -42,6 +42,27 @@ def _align_measurement_band(src, band, template, src_crs):
     return result
 
 
+def eligible_river_water(topology, grid, src_crs):
+    """Require explicit wet cells outside mapped land, estuary and ocean."""
+    from globato.coast_refine.water_domain import (
+        LAND_CLASSES,
+        WATER_CLASSES,
+        topology_class_grids,
+    )
+
+    land, water, excluded = topology_class_grids(
+        topology,
+        grid.shape,
+        grid.transform,
+        src_crs,
+        LAND_CLASSES,
+        WATER_CLASSES,
+        {"ocean", "estuary"},
+        reproject=True,
+    )
+    return water & ~(land | excluded)
+
+
 def _valid_mask(arr: np.ndarray) -> np.ndarray:
     return np.isfinite(arr) & (arr != float(WORKFLOW_NODATA))
 
@@ -256,23 +277,7 @@ def materialize_prepared_authoritative_measurements(
         bed = np.ma.filled(src_ds.read(1, masked=True).astype("float32"), np.nan)
         donor_ok = _valid_mask(bed) & read_water_domain(bed_domain_mask, src_ds)
         if bed_osm_topology is not None:
-            from globato.coast_refine.water_domain import (
-                LAND_CLASSES,
-                WATER_CLASSES,
-                topology_class_grids,
-            )
-
-            land, water, excluded = topology_class_grids(
-                bed_osm_topology,
-                src_ds.shape,
-                src_ds.transform,
-                src_crs,
-                LAND_CLASSES,
-                WATER_CLASSES,
-                {"ocean", "estuary"},
-                reproject=True,
-            )
-            donor_ok &= water & ~(land | excluded)
+            donor_ok &= eligible_river_water(bed_osm_topology, src_ds, src_crs)
         if connected_water_mask is not None:
             donor_ok &= read_water_domain(connected_water_mask, src_ds)
         if measured_mask_path is not None:
