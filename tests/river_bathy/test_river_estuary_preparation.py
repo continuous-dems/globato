@@ -106,3 +106,55 @@ def test_estuary_cut_must_split_original_outlet_component(bypass):
         estuary = _outlet_side_estuary_mask(**options)
         assert estuary[10, 36] and not estuary[10, 5]
         assert not estuary[17, 4]
+
+
+@pytest.mark.parametrize("kind", ["confined", "broad", "all_tidal", "short", "mixed"])
+def test_mapped_tidal_channel_requires_confined_morphology(tmp_path, kind):
+    """A tidal label is evidence, not a cut; broad and ambiguous areas stay out."""
+    transform = from_origin(0, 800, 10, 10)
+    line = LineString([(105, 405), (4695, 405)])
+    channel_geom = box(95, 365, 4705, 445)
+    if kind in ("broad", "mixed"):
+        channel_geom = channel_geom.union(box(3000, 205, 4705, 605))
+    channel = rasterize(
+        [channel_geom], out_shape=(80, 480), transform=transform
+    ).astype(bool)
+    start = {"all_tidal": 0, "short": 4400, "mixed": 1800, "broad": 3000}.get(
+        kind, 2400
+    )
+    mapped = channel & rasterize(
+        [box(start, 0, 4800, 800)], out_shape=channel.shape, transform=transform
+    ).astype(bool)
+    network = tmp_path / "network.gpkg"
+    gpd.GeoDataFrame(
+        [
+            {
+                "edge_id": "1",
+                "reach_id": "1",
+                "profile_group_id": "1",
+                "component_id": "1",
+                "distance_to_outlet_from_m": line.length,
+                "distance_to_outlet_to_m": 0.0,
+                "nhdarea_supported": True,
+            }
+        ],
+        geometry=[line],
+        crs=32619,
+    ).to_file(network, layer="linear_flows")
+    clip, transition = automatic_estuary_masks(
+        channel,
+        network,
+        transform=transform,
+        target_crs="EPSG:32619",
+        outlet_seed=np.zeros_like(channel),
+        mapped_estuary=mapped,
+    )
+    assert not np.any(clip & ~channel)
+    assert not np.any(clip & transition)
+    if kind == "confined":
+        assert not clip.any()
+    elif kind == "mixed":
+        assert clip[39, 450]
+        assert not clip[39, 220]
+    else:
+        assert np.all(clip[mapped])

@@ -213,11 +213,8 @@ def build_river_domain_masks(
 
     # Evaluate width on the complete NHD channel, before applying OSM water.
     channel = channel.astype(bool)
-    estuary, transition = automatic_estuary_masks(
-        channel, network, transform=transform, target_crs=crs, outlet_seed=marine
-    )
-    # Explicit class boundaries apply even when the geometric cut succeeds.
-    # Rasterize them directly at working resolution before excluding cells.
+    # Mapped estuary is coastal evidence, not an unconditional cutoff.
+    # Ocean remains excluded independently of channel morphology.
     explicit_estuary, explicit_ocean = topology_class_grids(
         topology,
         (height, width),
@@ -228,13 +225,20 @@ def build_river_domain_masks(
         reproject=True,
     )
     mapped_estuary = explicit_estuary & connected & channel
+    estuary, transition = automatic_estuary_masks(
+        channel,
+        network,
+        transform=transform,
+        target_crs=crs,
+        outlet_seed=marine,
+        mapped_estuary=mapped_estuary,
+    )
     if not np.any(estuary | mapped_estuary):
         with rasterio.open(paths["marine_water_mask"]) as ocean_ds:
             if np.any(ocean_ds.read(1)):
                 raise ValueError(
                     "River coastal domain has no confirmed inland boundary; supply prepared inland masks"
                 )
-    estuary |= mapped_estuary
     marine |= explicit_ocean
     transition &= ~(estuary | marine)
     eligible = channel & connected & ~(estuary | marine)

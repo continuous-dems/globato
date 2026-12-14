@@ -3,13 +3,15 @@
 The river provider owns one estuary decision: follow the outlet-connected
 mainstem downstream, detect a sustained geometric widening, cut the canonical
 network there, and remove the downstream network component from the river
-prediction domain. Explicit OSM ocean cells establish coastal evidence; the
-geometric rule is not a measured tidal limit.
+prediction domain. Explicit OSM ocean and estuary cells establish coastal evidence; the
+geometric rule is not a measured tidal limit. Mapped estuaries are retained
+only where an adequately sampled, confined mainstem supports that decision.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -421,6 +423,77 @@ def _outlet_side_estuary_mask(
     return estuary
 
 
+def _confined_mapped_estuary(
+    mapped: np.ndarray,
+    channel: np.ndarray,
+    samples: pd.DataFrame,
+    *,
+    transform,
+    pixel_size_x_m: float,
+    pixel_size_y_m: float,
+) -> np.ndarray:
+    """Recover mapped tidal channel components only with positive width evidence.
+
+    Use the existing threefold width rule and upstream reference, not an
+    absolute channel width. A broad or poorly sampled component is kept out
+    as a whole, rather than admitting narrow strips around its edges.
+    """
+    recovered = np.zeros_like(mapped, dtype=bool)
+    if samples.empty or not np.any(mapped):
+        return recovered
+    progress = samples["progress_downstream_m"].to_numpy(dtype=float)
+    if progress[-1] - progress[0] < 2 * _MIN_PROFILE_SIDE_M:
+        return recovered
+    rr, cc = cast(
+        tuple[np.ndarray, np.ndarray],
+        rowcol(
+            transform,
+            cast(Sequence[float], samples["x"].to_numpy()),
+            cast(Sequence[float], samples["y"].to_numpy()),
+        ),
+    )
+    rr, cc = np.asarray(rr, dtype=int), np.asarray(cc, dtype=int)
+    # Width samples are already in the channel and on the working grid.
+    # Require a fluvial reference upstream of the first mapped tidal sample.
+    tidal = mapped[rr, cc]
+    if not tidal.any():
+        return recovered
+    first = int(np.flatnonzero(tidal)[0])
+    upstream = progress < progress[first]
+    if (
+        upstream.sum() < 3
+        or progress[first] - progress[0] < _MIN_PROFILE_SIDE_M
+        or np.any(np.diff(progress[: first + 1]) > _WIDTH_PROFILE_WINDOW_M)
+    ):
+        return recovered
+    smoothed = _running_median(
+        progress, samples["width_m"].to_numpy(dtype=float), _WIDTH_PROFILE_WINDOW_M
+    )
+    reference = float(np.median(smoothed[upstream]))
+    if not np.isfinite(reference) or reference <= 0:
+        return recovered
+    threshold = _ESTUARY_WIDTH_RATIO * reference
+    labels, _ = label(mapped, structure=np.ones((3, 3), dtype=np.uint8))
+    # A width test across the entire mapped component avoids admitting the
+    # banks of a wide basin merely because their local edge distance is small.
+    widths = 2 * distance_transform_edt(
+        channel, sampling=(pixel_size_y_m, pixel_size_x_m)
+    )
+    sample_labels = labels[rr, cc]
+    for component in np.unique(sample_labels[sample_labels > 0]):
+        hits = sample_labels == component
+        positions = progress[hits]
+        if positions.size < 3 or positions[-1] - positions[0] < _MIN_PROFILE_SIDE_M:
+            continue
+        # Do not infer width across gaps in the observed mainstem profile.
+        if np.any(np.diff(positions) > _WIDTH_PROFILE_WINDOW_M):
+            continue
+        region = labels == component
+        if float(np.max(widths[region])) < threshold:
+            recovered |= region
+    return recovered
+
+
 def automatic_estuary_masks(
     channel: np.ndarray,
     canonical_network_gpkg: Path,
@@ -428,6 +501,7 @@ def automatic_estuary_masks(
     transform,
     target_crs,
     outlet_seed: np.ndarray,
+    mapped_estuary: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the downstream estuary and nearby transition on the channel grid.
 
@@ -439,12 +513,20 @@ def automatic_estuary_masks(
     if outlet_seed.shape != shape:
         raise ValueError("River channel and marine seed grids must match")
     pixel_size_x_m, pixel_size_y_m = abs(transform.a), abs(transform.e)
+    if mapped_estuary is not None and mapped_estuary.shape != shape:
+        raise ValueError("River channel and mapped estuary grids must match")
+    mapped = (
+        np.zeros(shape, dtype=bool)
+        if mapped_estuary is None
+        else mapped_estuary & channel
+    )
+    coastal_seed = outlet_seed | mapped
 
     estuary = np.zeros(shape, dtype=bool)
     detection: dict[str, Any] | None = None
     reason = "no_coastal_connection"
 
-    if np.any(channel) and np.any(outlet_seed):
+    if np.any(channel) and np.any(coastal_seed):
         flows = gpd.read_file(canonical_network_gpkg, layer=RIVER_CANONICAL_FLOW_LAYER)
         flows = flows.loc[flows.geometry.notna() & ~flows.geometry.is_empty].copy()
         flows = nhdarea_supported_reaches(flows)
@@ -463,10 +545,10 @@ def automatic_estuary_masks(
         )
 
         if not samples.empty:
-            distance_to_ocean_m = cast(
+            distance_to_coastal_seed_m = cast(
                 np.ndarray,
                 distance_transform_edt(
-                    ~outlet_seed,
+                    ~coastal_seed,
                     sampling=(float(pixel_size_y_m), float(pixel_size_x_m)),
                 ),
             )
@@ -481,7 +563,7 @@ def automatic_estuary_masks(
             outlet_pixel = (int(rr), int(cc))
             outlet_row, outlet_col = outlet_pixel
             outlet_distance_m = (
-                float(distance_to_ocean_m[outlet_row, outlet_col])
+                float(distance_to_coastal_seed_m[outlet_row, outlet_col])
                 if 0 <= outlet_row < shape[0] and 0 <= outlet_col < shape[1]
                 else float("inf")
             )
@@ -510,10 +592,27 @@ def automatic_estuary_masks(
                     pixel_size_y_m=pixel_size_y_m,
                 )
 
+            if outlet_distance_m <= connect_limit_m + grid_tolerance_m:
+                recovered = _confined_mapped_estuary(
+                    mapped & ~estuary,
+                    channel & ~estuary,
+                    samples,
+                    transform=transform,
+                    pixel_size_x_m=pixel_size_x_m,
+                    pixel_size_y_m=pixel_size_y_m,
+                )
+                mapped &= ~recovered
+                log.info(
+                    "[RIVER][ESTUARY] confined_mapped_cells_retained=%d",
+                    int(recovered.sum()),
+                )
+
+    geometric_estuary = estuary.copy()
+    estuary |= mapped
     transition_distance_m = 500.0
-    if np.any(estuary) and transition_distance_m > 0.0:
+    if np.any(geometric_estuary) and transition_distance_m > 0.0:
         distance_to_estuary_m = distance_transform_edt(
-            ~estuary,
+            ~geometric_estuary,
             sampling=(float(pixel_size_y_m), float(pixel_size_x_m)),
         )
         transition = (
