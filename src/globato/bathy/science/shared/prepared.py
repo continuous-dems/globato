@@ -28,7 +28,7 @@ from globato.bathy.science.shared.raster.vertical_reference import (
 from globato.bathy.science.shared.spatial import aoi_contains
 
 PREPARED_EXECUTION_VERSION = "1"
-NHD_NETWORK_PREPARATION_VERSION = "2"
+NHD_NETWORK_PREPARATION_VERSION = "3"
 RIVER_DOMAIN_PREPARATION_VERSION = "3"
 
 # Earlier prepared requests copied these settings from the acquisition workflow.

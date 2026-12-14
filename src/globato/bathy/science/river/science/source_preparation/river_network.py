@@ -18,8 +18,9 @@ from fetchez.utils import wgs84_to_utm_zone
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+from pyproj import Transformer
 from shapely import line_merge
-from shapely.geometry import Point
+from shapely.geometry import LineString, Point
 
 from globato.bathy.science.river.science.nhdarea_association import (
     ZONE_COLUMN,
@@ -804,6 +805,39 @@ def _assign_endpoint_nodes(
     return flows
 
 
+def _remove_tiny_retraces(geometry: LineString, transformer: Transformer) -> LineString:
+    """Remove exact sub-metre A-B-A spikes, never infer a new junction.
+
+    Only an exact return to the same source coordinate is eligible. Limit
+    the total removed path length to two metres per reach and preserve both
+    endpoints and coordinate order. Leave ambiguous geometry for validation.
+    """
+    coords = list(geometry.coords)
+    clean: list[tuple[float, ...]] = []
+    removed_m = 0.0
+    for point in coords:
+        if len(clean) >= 2 and point == clean[-2] and point != clean[-1]:
+            ax, ay = transformer.transform(point[0], point[1])
+            bx, by = transformer.transform(clean[-1][0], clean[-1][1])
+            distance = math.hypot(bx - ax, by - ay)
+            if not math.isfinite(distance) or distance > 1.0:
+                return geometry
+            removed_m += 2.0 * distance
+            if removed_m > 2.0:
+                return geometry
+            clean.pop()
+        else:
+            clean.append(point)
+    if len(clean) < 2 or clean[0] != coords[0] or clean[-1] != coords[-1]:
+        return geometry
+    if not removed_m:
+        return geometry
+    result = LineString(clean)
+    if not result.is_simple or result.is_ring or result.length <= 0:
+        return geometry
+    return result
+
+
 def _prepare_flowlines(
     raw: gpd.GeoDataFrame,
     *,
@@ -836,8 +870,19 @@ def _prepare_flowlines(
     )
     if not flows.geometry.geom_type.eq("LineString").all():
         raise ValueError("NHD flowlines must have unambiguous directed line geometry")
-    if not flows.geometry.is_simple.all():
-        raise ValueError("NHD flowlines must not self-intersect before clipping")
+    malformed = ~flows.geometry.is_simple
+    if malformed.any():
+        transformer = Transformer.from_crs(flows.crs, projected_crs, always_xy=True)
+        repaired = flows.loc[malformed, "geometry"].map(
+            lambda geometry: _remove_tiny_retraces(geometry, transformer)
+        )
+        flows.loc[malformed, "geometry"] = repaired
+        if not flows.geometry.is_simple.all():
+            raise ValueError("NHD flowlines must not self-intersect before clipping")
+        log.info(
+            "[RIVER][NETWORK] Removed tiny exact retraces from %d NHD reaches",
+            int(malformed.sum()),
+        )
     original_starts = flows.geometry.map(lambda geometry: Point(geometry.coords[0]))
     original_ends = flows.geometry.map(lambda geometry: Point(geometry.coords[-1]))
     flows = flows.reset_index(drop=True)
