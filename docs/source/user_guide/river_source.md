@@ -29,7 +29,34 @@ The request is a JSON object with `"schema": "BathyPreparedInputs/v1"` and
 | `solve_domain`, `seed_aoi` | Optional explicit solve bounds and network selection area. |
 | `connected_water_mask`, `estuary_transition_mask` | Optional prepared connected water and transition masks. |
 | `exclude_measured_from_source` | Publication rule. Defaults to true and excludes modeled values over the aligned measured support. Set false to allow overlap and let the receiving stack resolve it. |
-| `river` | Optional scientific settings: `active_raster_halo_km`, `anchor_density_radius_m`, and `scaffold_transition_m`. |
+| `river` | Optional scientific settings: `active_raster_halo_km`, `anchor_density_radius_m`, `scaffold_transition_m`, `depth`, and `depth_mode`. |
+
+River defaults to `depth: 1.0` (metres below the estimated water surface)
+and `depth_mode: auto`. No extra arguments are needed. Set the optional
+`river` mapping under the `river_source` hook arguments or in a prepared request:
+
+```yaml
+river:
+  depth: 2.5
+  depth_mode: auto
+```
+
+- `auto`: use the existing observed-depth model where the connected component
+  has accepted bed offsets; otherwise use the configured depth. If the whole
+  solve has bed observations but all fail offset QC, decline rather than bypass QC.
+- `fixed`: use the specified depth for the raw River bed model, ignoring measured
+  depth anchors. The observed-offset artifact remains available for diagnostics.
+- `measured`: do not use the configured depth; omit disconnected components
+  without accepted offsets. Within supported components the existing
+  observed-depth interpolation, extrapolation and scaffold remain in use.
+
+Depth must be finite and between 0.10 and 50 m. The raw backbone is WSE minus
+modeled depth; existing longitudinal, confluence and channel-surface methods
+still apply. The assumed depth is not measured bathymetry or an accuracy
+estimate. Centerline source labels and metrics distinguish its use. All modes
+require measured water-surface support and obey existing publication masks,
+including estuary exclusion. Fixed mode does not overwrite the original measured
+stack; the receiving Globato recipe determines admission using native weights.
 
 For a finalized MultiStack, River reads band 1 for elevation and band 3 for
 the finalized cell weight. A cell must have valid elevation and a positive

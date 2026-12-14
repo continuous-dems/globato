@@ -14,6 +14,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
+from globato.bathy.science.river.configuration import RiverConfig
 from globato.bathy.science.river.science.artifact_validation import (
     validate_modeled_offset_points_gpkg,
 )
@@ -45,8 +46,9 @@ _NONFLOOR_EPS = 1.0e-6
 @dataclass(frozen=True)
 class ModeledOffsetBuildResult:
     modeled_points: gpd.GeoDataFrame
-    global_observed_median_offset_m: float
+    global_observed_median_offset_m: float | None
     finite_modeled_offset_count: int
+    configured_depth_prior_used_m: float | None = None
 
 
 def _weighted_quantiles(values, weights, quantiles):
@@ -267,8 +269,15 @@ def _component_span(station: np.ndarray) -> float:
 
 
 def build_modeled_offset_points(
-    wse: gpd.GeoDataFrame, observed: gpd.GeoDataFrame
+    wse: gpd.GeoDataFrame,
+    observed: gpd.GeoDataFrame,
+    *,
+    config: RiverConfig = RiverConfig(),
 ) -> ModeledOffsetBuildResult:
+    # Keep the observed-offset artifact intact; fixed mode must not pass
+    # measured anchors to downstream backbone or uncertainty construction.
+    if config.depth_mode == "fixed":
+        observed = observed.iloc[0:0]
     merged = _prepare_wse_observed_merge(wse, observed)
     group_keys = profile_group_key(merged)
     global_obs = pd.to_numeric(merged["observed_offset_m"], errors="coerce").to_numpy(
@@ -279,16 +288,24 @@ def build_modeled_offset_points(
     global_weights = merged["bed_model_weight"].to_numpy(dtype=float)[observed_mask]
     if not np.isfinite(global_weights).all() or np.any(global_weights <= 0):
         raise ValueError("Observed River offsets require positive model weights")
-    if finite_global.size == 0:
-        raise RuntimeError("river_workflow_modeled_offset_no_observed_support_anywhere")
-    global_median = float(
-        np.clip(
-            _weighted_quantiles(finite_global, global_weights, 0.5),
-            _MIN_OFFSET_M,
-            _MAX_OFFSET_M,
+    prior_only = finite_global.size == 0
+    supported_components = set(merged.loc[observed_mask, "component_id"])
+    global_median: float | None = None
+    if prior_only:
+        if config.depth_mode == "measured":
+            raise RuntimeError(
+                "river_workflow_modeled_offset_no_observed_support_anywhere"
+            )
+        global_prior = float(config.depth)
+    else:
+        global_median = float(
+            np.clip(
+                _weighted_quantiles(finite_global, global_weights, 0.5),
+                _MIN_OFFSET_M,
+                _MAX_OFFSET_M,
+            )
         )
-    )
-    global_prior = _global_prior_offset(finite_global, global_weights)
+        global_prior = _global_prior_offset(finite_global, global_weights)
     merged["offset_modeled_m"] = np.nan
     merged["offset_source"] = ""
     merged["offset_support_class"] = ""
@@ -299,6 +316,7 @@ def build_modeled_offset_points(
     merged["offset_model_station_m"] = pd.to_numeric(
         merged.get("offset_model_station_m", merged["station_m"]), errors="coerce"
     )
+    configured_prior_used = False
     for _, grp_idx in group_keys.groupby(group_keys).groups.items():
         grp = merged.loc[list(grp_idx)].copy()
         grp = grp.sort_values("offset_model_station_m", kind="mergesort")
@@ -413,16 +431,24 @@ def build_modeled_offset_points(
             confidence[near] = "low_medium"
             confidence[far] = "low"
         else:
-            modeled[finite_station] = global_prior
-            # No local bed observations exist for this connected component,
-            # but the river workflow still owns a hydraulically structured
-            # estimate: WSE minus the solve-domain observed depth prior.  Keep
-            # that provenance explicit so downstream composition can replace
-            # bad cross-channel CUDEM interpolation in the channel interior
-            # while retaining conservative bank transitions.
-            source[finite_station] = "hydraulic_geometry_global_prior_scaffold"
+            component_supported = grp["component_id"].iloc[0] in supported_components
+            configured = config.depth_mode == "fixed" or (
+                config.depth_mode == "auto" and not component_supported
+            )
+            if config.depth_mode == "measured" and not component_supported:
+                # No survey-constrained depths in this disconnected component.
+                continue
+            modeled[finite_station] = config.depth if configured else global_prior
+            configured_prior_used |= configured and bool(np.any(finite_station))
+            # No local anchors: distinguish a configured depth from the
+            # existing measured-derived scaffold in supported components.
+            source[finite_station] = (
+                "hydraulic_geometry_configured_prior_scaffold"
+                if configured
+                else "hydraulic_geometry_global_prior_scaffold"
+            )
             support[finite_station] = "hydraulic_geometry_unmeasured"
-            confidence[finite_station] = "medium"
+            confidence[finite_station] = "low" if configured else "medium"
         if np.any(observed_mask):
             modeled[observed_mask] = _clamp_offset(obs[observed_mask])
             source[observed_mask] = "observed_offset_anchor"
@@ -470,6 +496,8 @@ def build_modeled_offset_points(
         )
         if c in merged.columns
     ]
+    if config.depth_mode == "measured":
+        merged = merged.loc[merged["component_id"].isin(supported_components)]
     out = gpd.GeoDataFrame(merged[keep].copy(), geometry="geometry", crs=wse.crs)
     sort_cols = [
         c
@@ -494,6 +522,9 @@ def build_modeled_offset_points(
         modeled_points=out,
         global_observed_median_offset_m=global_median,
         finite_modeled_offset_count=finite,
+        configured_depth_prior_used_m=(
+            float(config.depth) if configured_prior_used else None
+        ),
     )
 
 
@@ -537,7 +568,7 @@ def run_modeled_offset_stage(
 ) -> tuple[Path, dict[str, Any]]:
     wse = wse.copy()
     observed = gpd.read_file(observed_offset_points_path).copy()
-    build_result = build_modeled_offset_points(wse, observed)
+    build_result = build_modeled_offset_points(wse, observed, config=ctx.cfg.river)
     out = build_result.modeled_points
     _validate_modeled_offset_formula(out)
 
@@ -550,4 +581,7 @@ def run_modeled_offset_stage(
         "record_count": int(len(out)),
         "finite_count": int(build_result.finite_modeled_offset_count),
         "global_observed_median_offset_m": build_result.global_observed_median_offset_m,
+        "configured_depth_prior_used_m": build_result.configured_depth_prior_used_m,
+        "depth_mode": ctx.cfg.river.depth_mode,
+        "depth_m": ctx.cfg.river.depth,
     }
