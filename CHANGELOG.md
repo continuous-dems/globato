@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### ADDED
+- Introduce a standalone elevation fusion subsystem (`globato.elevation.fusion`) as the foundation for consolidating elevation accumulation, storage, reduction and finalization functionality into a shared public API.
+- Add the `globato fusion` CLI for independent inspection, validation, manipulation and finalization of FusionStates.
 * Added the `fusion_consistency` collection-stage hook for observation-based quality control of SideStack FusionStates, using independent survey comparisons without generating interpolated reference DEMs.
 * Added survey-aware internal and external consistency evaluation, including leave-one-out references, adaptive residual scoring, spatial support, and protection of internally corroborated observations.
 * Added configurable relative, spatial, and extreme-disagreement evidence for conservative source-cell rejection, with optional hard filtering that preserves the original FusionState statistics of accepted cells.
