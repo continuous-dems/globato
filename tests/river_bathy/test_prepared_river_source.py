@@ -805,8 +805,47 @@ def test_successful_estuary_cut_excludes_all_explicit_ocean(tmp_path):
         assert not np.any((support.read(1) == 1) & marine)
 
 
-@pytest.mark.parametrize("mode", ["local", "acquired", "no_support", "disabled"])
+def _mock_river_acquisition(requests_mock, monkeypatch, local, channel):
+    from pathlib import Path
+
+    from globato.hooks.rasters.river_source import NHD_SERVICE
+    from globato.modules import osm_landmask as om
+
+    for role, layer in (("nhd_flowlines", 3), ("nhd_areas", 8)):
+        payload = json.loads(Path(local[role]).read_text())
+
+        def query(request, context, features=payload):
+            if "returnidsonly" in request.qs:
+                return {"objectIdFieldName": "OBJECTID", "objectIds": [1]}
+            assert request.qs["objectids"] == ["1"]
+            return features
+
+        requests_mock.get(f"{NHD_SERVICE}/{layer}/query", json=query)
+
+    monkeypatch.setattr(om, "gmrt_fetch_point", lambda **kwargs: "50")
+    requests_mock.get(
+        om.OSM_API,
+        json={
+            "elements": [
+                {
+                    "type": "way",
+                    "id": 1,
+                    "tags": {"natural": "water", "water": "river"},
+                    "geometry": [
+                        {"lon": x, "lat": y}
+                        for x, y in channel.geometry.iloc[0].exterior.coords
+                    ],
+                }
+            ]
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "mode", ["local", "acquired", "no_support", "disabled", "zero"]
+)
 def test_river_recipe_publication(tmp_path, requests_mock, monkeypatch, mode):
+    from copy import deepcopy
     from pathlib import Path
 
     from fetchez.core import FetchContext
@@ -814,9 +853,7 @@ def test_river_recipe_publication(tmp_path, requests_mock, monkeypatch, mode):
     from fetchez.spatial import Region
 
     from globato.bathy.science.shared.prepared import run_prepared
-    from globato.hooks.rasters.river_source import NHD_SERVICE
     from globato.hooks.sinks.multi_stack import MULTISTACK_BANDS
-    from globato.modules import osm_landmask as om
 
     request = _write_reach_inputs(tmp_path)
     config = json.loads(request.read_text())
@@ -828,46 +865,17 @@ def test_river_recipe_publication(tmp_path, requests_mock, monkeypatch, mode):
     if mode == "no_support":
         areas["ftype"] = 445
     local = {}
-    for role, layer, frame in (
-        ("nhd_flowlines", 3, flowlines),
-        ("nhd_areas", 8, areas),
-    ):
+    for role, frame in (("nhd_flowlines", flowlines), ("nhd_areas", areas)):
         path = tmp_path / f"{role}.geojson"
         frame.to_crs(4326).assign(OBJECTID=1).to_file(path)
         local[role] = str(path)
-        if mode == "acquired":
-            payload = json.loads(path.read_text())
-
-            def query(request, context, features=payload):
-                if "returnidsonly" in request.qs:
-                    return {"objectIdFieldName": "OBJECTID", "objectIds": [1]}
-                assert request.qs["objectids"] == ["1"]
-                return features
-
-            requests_mock.get(f"{NHD_SERVICE}/{layer}/query", json=query)
 
     topology = tmp_path / "topology.geojson"
     channel = areas.to_crs(4326).assign(**{"class": "river"})
     channel.to_crs(4269).to_file(topology)
     local["osm_topology"] = str(topology)
     if mode == "acquired":
-        monkeypatch.setattr(om, "gmrt_fetch_point", lambda **kwargs: "50")
-        requests_mock.get(
-            om.OSM_API,
-            json={
-                "elements": [
-                    {
-                        "type": "way",
-                        "id": 1,
-                        "tags": {"natural": "water", "water": "river"},
-                        "geometry": [
-                            {"lon": x, "lat": y}
-                            for x, y in channel.geometry.iloc[0].exterior.coords
-                        ],
-                    }
-                ]
-            },
-        )
+        _mock_river_acquisition(requests_mock, monkeypatch, local, channel)
 
     stack = tmp_path / "stack.tif"
     with rasterio.open(tmp_path / config["measured_values"]) as src:
@@ -880,6 +888,9 @@ def test_river_recipe_publication(tmp_path, requests_mock, monkeypatch, mode):
             dst.write(np.where(z != src.nodata, 1, src.nodata).astype("float32"), 2)
             dst.write(w, 3)
             dst.update_tags(**src.tags())
+            if mode == "acquired":
+                # A horizontal-only stack may carry an explicit vertical contract.
+                dst.update_tags(VERTICAL_DATUM="MSL", VERTICAL_DATUM_EPSG="5714")
     original = stack.read_bytes()
     output = tmp_path / "river-model"
     args = {
@@ -892,17 +903,28 @@ def test_river_recipe_publication(tmp_path, requests_mock, monkeypatch, mode):
         "osm_margin_cells": 2,
         "output": str(output),
     }
-    if mode != "acquired":
+    if mode == "acquired":
+        for key in (
+            "working_crs",
+            "resolution_m",
+            "osm_resolution",
+            "osm_margin_cells",
+        ):
+            del args[key]
+    if mode == "no_support":
+        args["weight"] = 0.5
+    elif mode == "zero":
+        args = {"weight": 0}
+    if mode not in {"acquired", "zero"}:
         args.update(local)
-    recipe = Recipe.from_dict(
-        {
-            "region": config["aoi"],
-            "modules": [{"module": "local_fs", "args": {"path": str(stack)}}],
-            "global_hooks": (
-                [] if mode == "disabled" else [{"name": "river_source", "args": args}]
-            ),
-        }
-    )
+    recipe_spec = {
+        "region": config["aoi"],
+        "modules": [{"module": "local_fs", "args": {"path": str(stack)}}],
+        "global_hooks": (
+            [] if mode == "disabled" else [{"name": "river_source", "args": args}]
+        ),
+    }
+    recipe = Recipe.from_dict(deepcopy(recipe_spec))
 
     def execute():
         region = Region.from_list(list(map(float, config["aoi"].split("/"))))
@@ -922,7 +944,7 @@ def test_river_recipe_publication(tmp_path, requests_mock, monkeypatch, mode):
         return context
 
     context = execute()
-    if mode == "disabled":
+    if mode in {"disabled", "zero"}:
         assert not output.exists()
         assert requests_mock.call_count == 0
         return
@@ -949,12 +971,117 @@ def test_river_recipe_publication(tmp_path, requests_mock, monkeypatch, mode):
         ) == stable_raster_data_identity(report["output_receipts"][key]["path"])
     if mode == "acquired":
         assert requests_mock.call_count == 5
+        resolved = json.loads(
+            Path(context.artifacts.get("river_request").path).read_text()
+        )
+        explicit = dict(
+            working_crs=config["working_crs"],
+            resolution_m=10.0,
+            osm_resolution=0.00008983111749910169,
+            osm_margin_cells=72,
+            vertical_epsg=5714,
+        )
+        assert {key: resolved[key] for key in explicit} == explicit
+        with rasterio.open(report["accepted_source"]["elevation"]) as src:
+            assert src.tags()["VERTICAL_DATUM_EPSG"] == "5714"
+        # The same explicit configuration must resolve to exactly the same request
+        # and reuse the existing scientific products, without another acquisition.
+        recipe_spec["global_hooks"][0]["args"].update(explicit)
+        recipe = Recipe.from_dict(deepcopy(recipe_spec))
     else:
         assert requests_mock.call_count == 0
     hits = requests_mock.call_count
-    execute()
+    repeat = execute()
     assert requests_mock.call_count == hits
+    assert (
+        repeat.artifacts.get("river_request").path
+        == context.artifacts.get("river_request").path
+    )
     assert json.loads((output / "prepared_run.json").read_text()) == report
+
+
+def test_river_geospatial_defaults():
+    from globato.bathy.science.river.science.source_preparation.river_network import (
+        _projected_crs_for,
+    )
+    from globato.bathy.science.shared.spatial import require_projected_metre_crs
+    from globato.hooks.rasters.river_source import RiverSourceHook
+
+    hook = RiverSourceHook(weight=0.5)
+    assert hook.working_crs is None
+    assert hook.resolution_m == 10
+    assert hook.osm_resolution == 0.00008983111749910169
+    assert hook.osm_margin_cells == 72
+    assert hook.vertical_epsg is None
+    assert RiverSourceHook(vertical_epsg="5703").vertical_epsg == 5703
+    with pytest.raises(ValueError, match="horizontal 2D"):
+        RiverSourceHook(working_crs="EPSG:32619+5703")
+    with pytest.raises(ValueError, match="integer EPSG"):
+        RiverSourceHook(vertical_epsg=5703.5)
+    assert RiverSourceHook(resolution_m=5).osm_resolution == hook.osm_resolution / 2
+    override = RiverSourceHook("EPSG:32618", 20, 0.00005, 3)
+    assert (override.working_crs, override.resolution_m) == ("EPSG:32618", 20)
+    assert (override.osm_resolution, override.osm_margin_cells) == (0.00005, 3)
+    for aoi, epsg in (
+        ("-71.14/-70.77/42.73/42.86", 32619),
+        ("-68.79/-68.68/44.785/44.85", 32619),
+        ("-74.86/-74.735/40.185/40.275", 32618),
+    ):
+        assert require_projected_metre_crs(_projected_crs_for(aoi)) == f"EPSG:{epsg}"
+
+
+@pytest.mark.parametrize(
+    "crs,tag_epsg,expected,error",
+    [
+        ("EPSG:32619+5703", None, None, None),
+        ("EPSG:32619+5714", None, 5714, None),
+        ("EPSG:32619", 3855, None, None),
+        ("EPSG:32619+5703", None, 5714, "conflicts with measured"),
+        ("EPSG:32619+5703", 5714, None, "conflict with the CRS"),
+        ("EPSG:32619", None, None, "vertical_reference_tags_missing"),
+        ("EPSG:32619+6360", None, None, "metre-height"),
+        ("EPSG:32619", 6360, None, "metre-height"),
+        ("EPSG:32619", 5715, None, "metre-height"),
+        ("EPSG:32619", 4326, None, "metre-height"),
+        ("EPSG:32619", 999999, None, "Unrecognized measured vertical"),
+        (None, 5703, None, "requires a horizontal CRS"),
+        ("EPSG:4979", 5703, None, "2D or compound horizontal CRS"),
+    ],
+)
+def test_river_measured_vertical_reference(tmp_path, crs, tag_epsg, expected, error):
+    from globato.bathy.science.shared.raster.vertical_reference import (
+        VerticalReferenceError,
+        elevation_vertical_reference,
+    )
+    from globato.hooks.rasters.river_source import _measured_vertical_reference
+
+    stack = tmp_path / "stack.tif"
+    with rasterio.open(
+        stack,
+        "w",
+        driver="GTiff",
+        width=1,
+        height=1,
+        count=1,
+        dtype="float32",
+        crs=crs,
+        transform=rasterio.transform.from_origin(325000, 4745000, 10, 10),
+    ) as dst:
+        if tag_epsg is not None:
+            reference = elevation_vertical_reference(
+                datum=f"EPSG:{tag_epsg}", datum_epsg=tag_epsg
+            )
+            dst.update_tags(**reference.to_tags())
+    original = stack.read_bytes()
+    if error:
+        with pytest.raises((ValueError, VerticalReferenceError), match=error):
+            _measured_vertical_reference(stack, expected)
+    else:
+        reference = _measured_vertical_reference(stack, expected)
+        assert reference.vertical_datum_epsg == str(
+            tag_epsg if tag_epsg is not None else crs.split("+")[1]
+        )
+    assert stack.read_bytes() == original
 
 
 def test_completed_stack_requires_one_valid_product(tmp_path):
@@ -980,3 +1107,154 @@ def test_completed_stack_requires_one_valid_product(tmp_path):
     b.unlink()
     with pytest.raises(ValueError, match="MultiStack"):
         _completed_stack([one, (None, {"artifacts": {"multi_stack": b}})])
+
+
+@pytest.mark.parametrize(
+    "target,ndv,gaps_only",
+    [
+        ("multi_stack", -9999, False),
+        ("stack_combine", -9999, False),
+        ("stack_combine", np.nan, True),
+    ],
+)
+def test_weighted_river_recipe(
+    tmp_path, monkeypatch, requests_mock, target, ndv, gaps_only
+):
+    """Run measured stacking, River and interpolation in a single recipe."""
+    from pathlib import Path
+    from globato.hooks.rasters.river_source import _measured_state
+
+    monkeypatch.chdir(tmp_path)
+    config = json.loads(_write_reach_inputs(tmp_path).read_text())
+    network = tmp_path / config["network"]
+    lines = gpd.read_file(network, layer="graph_edges")
+    areas = gpd.read_file(network, layer="nhdarea_clip")
+    lines[["from_node", "to_node", "stream_order", "geometry"]].to_crs(4326).to_file(
+        "lines.geojson"
+    )
+    areas.to_crs(4326).to_file("areas.geojson")
+    areas.assign(**{"class": "river"}).to_crs(4269).to_file("water.geojson")
+    with rasterio.open(config["measured_values"]) as src:
+        z, w = src.read()
+        missing = z == src.nodata
+        w[(w == 0.5) & (np.indices(w.shape)[1] % 2 == 0)] = 0.25
+        rows, cols = np.nonzero(~missing)
+        x, y = rasterio.transform.xy(src.transform, rows, cols)
+        np.savetxt("survey.xyz", np.column_stack((x, y, z[rows, cols], w[rows, cols])))
+        west, south, east, north = src.bounds
+    # The minimal weighted recipe must also work outside NAVD88.
+    vertical_epsg = 3855 if target == "multi_stack" else 5703
+    crs = f"EPSG:32619+{vertical_epsg}"
+    recipe = {
+        "region": [west, east, south, north],
+        "region_srs": "EPSG:32619",
+        "modules": [
+            {
+                "module": "local_fs",
+                "args": {"path": str(tmp_path / "survey.xyz")},
+                "hooks": [
+                    {"name": "stream-init", "args": {"data_type": "xyz", "wpos": 3}},
+                    {"name": "set-entry", "args": {"key": "src_srs", "value": crs}},
+                ],
+            }
+        ],
+        "global_hooks": [
+            {
+                "name": target,
+                "args": dict(
+                    res=10,
+                    crs=crs,
+                    strategy="mixed",
+                    weight_threshold="0.5/1/2",
+                    output="survey.tif",
+                ),
+            },
+            {
+                "name": "river_source",
+                "args": dict(
+                    working_crs=config["working_crs"],
+                    resolution_m=10,
+                    osm_resolution=0.00005,
+                    osm_margin_cells=2,
+                    nhd_flowlines=str(tmp_path / "lines.geojson"),
+                    nhd_areas=str(tmp_path / "areas.geojson"),
+                    osm_topology=str(tmp_path / "water.geojson"),
+                    weight=0.5,
+                    exclude_measured_from_source=gaps_only,
+                    output=str(tmp_path / "model"),
+                ),
+            },
+            {"name": "focus_sink", "args": {"target": target}},
+            {"name": "raster_fill", "args": {"output": "dem.tif"}},
+        ],
+    }
+    if target == "multi_stack":
+        # Exercise the public weight-only interface with native acquisition mocked
+        # at the HTTP boundary, not by substituting River or stacking hooks.
+        for name in ("lines.geojson", "areas.geojson"):
+            frame = gpd.read_file(name).assign(OBJECTID=1)
+            frame.to_file(name)
+        _mock_river_acquisition(
+            requests_mock,
+            monkeypatch,
+            {"nhd_flowlines": "lines.geojson", "nhd_areas": "areas.geojson"},
+            areas.to_crs(4326),
+        )
+        recipe["global_hooks"][1]["args"] = {"weight": 0.5}
+    if target == "stack_combine":
+        recipe["global_hooks"][0]["args"]["ndv"] = ndv
+        recipe["modules"][0]["hooks"].append(
+            {"name": "side_stack", "args": {"res": 10, "crs": crs, "fresh": True}}
+        )
+    Path("recipe.json").write_text(json.dumps(recipe))
+    result = CliRunner().invoke(cli, ["run", "recipe.json", "--no-resume"])
+    assert result.exit_code == 0, result.output
+    (receipt,) = tmp_path.rglob("admission-*/admission.json")
+    if target == "multi_stack":
+        assert receipt.parent.parent.name == "river"
+        assert requests_mock.call_count > 0
+    products = json.loads(receipt.read_text())
+    assert products["strategy"] == "mixed"
+    (request_path,) = tmp_path.rglob("*-inputs/*.json")
+    assert json.loads(request_path.read_text())["vertical_epsg"] == vertical_epsg
+    assert products["exclude_measured_from_source"] is gaps_only
+    assert products["side_stack_receipt"]["path"] == products["river_side_stack"]
+    with rasterio.open(products["measured_stack"]) as src:
+        measured = src.read()
+        z[missing] = ndv
+        w[missing] = ndv
+        np.testing.assert_array_equal(measured[0], z)
+        np.testing.assert_array_equal(measured[2], w)
+    with rasterio.open(products["river_aligned"]) as src:
+        river = src.read(1)
+        valid = river != src.nodata
+        assert src.tags()["AUTHORITATIVE"] == "false"
+        assert src.tags()["VERTICAL_DATUM_EPSG"] == str(vertical_epsg)
+    added = valid & missing
+    replaced = valid & (w == 0.25)
+    blended = valid & (w == 0.5)
+    protected = valid & (w == 1.5)
+    assert added.any()
+    if gaps_only:
+        assert not (valid & ~missing).any()
+    else:
+        assert replaced.any() and blended.any() and protected.any()
+    with rasterio.open(products["river_stack"]) as src:
+        combined = src.read()
+        assert src.tags()["ROLE"] == "measured_and_modeled_stack"
+        assert src.tags()["VERTICAL_DATUM_EPSG"] == str(vertical_epsg)
+    unchanged = ~valid | protected
+    np.testing.assert_array_equal(combined[:, unchanged], measured[:, unchanged])
+    np.testing.assert_array_equal(
+        combined[0, added | replaced], river[added | replaced]
+    )
+    np.testing.assert_array_equal(combined[2, added | replaced], 0.5)
+    np.testing.assert_array_equal(combined[1, blended], 2)
+    np.testing.assert_allclose(combined[0, blended], (z[blended] + river[blended]) / 2)
+    with rasterio.open("dem.tif") as src:
+        np.testing.assert_array_equal(src.read(1)[valid], combined[0, valid])
+
+    # Even a structurally valid state from another stack must fail closed.
+    wrong = {"artifacts": {"fusion-state": products["river_fusion_state"]}}
+    with pytest.raises(ValueError, match="does not match"):
+        _measured_state([(None, wrong)], products["measured_stack"])

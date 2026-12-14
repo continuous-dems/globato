@@ -302,7 +302,7 @@ where the source provides elevations to a downstream recipe.
 
 Run the same prepared request before and after a science change. Use separate
 output directories and fresh cache directories for the comparison. Start
-with the tests in `tests/test_prepared_river_source.py`, then compare the
+with the tests in `tests/river_bathy/test_prepared_river_source.py`, then compare the
 affected stage metrics, bed elevations, and supported area on a field case.
 When committing a change that invalidates cached scientific products, bump
 `RIVER_SCIENTIFIC_PRODUCTS` in `src/globato/bathy/science/shared/identity.py`.
@@ -316,9 +316,9 @@ Place `river_source` after `multi_stack` or after the pair `side_stack` and
 MultiStack. Repeated references to that file are fine. A missing or invalid
 declared stack, or two different finalized stacks, stops the run.
 
-River reads the elevations, counts and weights described above. It returns
-the original entries and leaves the measured stack, fusion state and Ordinary
-interpolation unchanged. Omit the hook to disable River.
+River reads the elevations, counts and weights described above. Without a
+contribution weight it returns the original entries and leaves the measured
+stack, fusion state and Ordinary interpolation unchanged. Omit the hook to disable River.
 
 To replay a finished stack, replace the path below with a real input.
 Use the same hook block in a stacking recipe.
@@ -331,20 +331,26 @@ modules:
       path: /absolute/path/to/measured.tif
 global_hooks:
   - name: river_source
-    args:
-      working_crs: EPSG:32619
-      vertical_epsg: 5703
-      resolution_m: 10
-      source_aoi: "-71.14/-70.77/42.73/42.86"
-      solve_domain: "-71.14/-70.77/42.73/42.86"
-      osm_resolution: 0.00008983111749910169
-      osm_margin_cells: 72
+    args: {}
 ```
 
 Run `globato run recipe.yaml --outdir ./river_review --shared-cache ./cache`.
-Choose the projected metre CRS, resolution, OSM increment in degrees and
-margin in cells for your region. The recipe region defines the export.
-`source_aoi` defaults to that region in geographic degrees and must enclose it.
+The recipe region defines the export. `source_aoi` defaults to that region
+in geographic degrees and must enclose it. No geospatial arguments are required:
+River selects the UTM zone of the source AOI centre using the existing NHD
+CRS-selection utility, uses a 10 m working grid, and derives the geographic OSM
+increment (0.00008983111749910169 degrees at 10 m, scaled with `resolution_m`).
+The OSM margin defaults to 72 cells. For specialized cases, override
+`working_crs`, `resolution_m`, `osm_resolution`, or `osm_margin_cells` explicitly.
+River inherits the measured stack's vertical reference from its compound CRS
+or explicit elevation-reference tags. It requires a recognized metre-height
+vertical CRS. Missing or conflicting metadata fails before ancillary acquisition;
+River does not transform or assume a datum. If supplied, `vertical_epsg` is an
+assertion that must match the measured stack, not a datum override. Set the
+target reference in the parent recipe and transform measurements before stacking.
+The working CRS must be horizontal and two-dimensional. All resolved values
+are recorded in `river_request`. These defaults apply to the recipe hook,
+not the standalone prepared-input JSON contract.
 The solve bounds and seed follow the prepared-input rules above. The recipe
 defaults to `exclude_measured_from_source: false` to retain modeled overlap
 for later use. The standalone command still defaults to true.
@@ -358,10 +364,10 @@ Either the NHD pair or OSM can also be supplied independently. A valid inland
 response can lack coastline. If background classification needs GMRT, the
 elevation must be finite. Acquisition errors stop the hook.
 
-The run catalog always receives `river_request` and `river_run` on success.
+When River runs, the catalog receives `river_request` and `river_run` on success.
 A ready result also publishes `river_source`, `river_support` and
 `river_source_record`. For `not_applicable`, inspect the reason in
-`prepared_run.json`. No guidance enters the DEM at this stage.
+`prepared_run.json`. Without a weight, no guidance enters the DEM.
 
 `output` defaults to `river` under the tile directory. Its sibling
 `river-inputs` holds resolved requests and ancillary work. Use a separate
@@ -375,3 +381,86 @@ reused. For fresh data without replacing prior downloads, use new output
 and shared-cache directories. Explicit recipe-context overwrite can replace
 acquired files. It does not reset the prepared output. CLI batch resume
 can skip a completed tile entirely. Use `--no-resume` to execute it again.
+
+## Use River in a DEM
+
+Set a positive `weight` on `river_source` to contribute a modeled elevation
+where River has support. Put measured provenance hooks before River. Then
+focus on `multi_stack` and run the usual interpolation hook. For example,
+append these global hooks to a recipe whose point streams are already in
+NAD83 and NAVD88 metres in the Merrimack area.
+
+```yaml
+global_hooks:
+  - name: multi_stack
+    args:
+      res: 0.0000308641975308642
+      crs: EPSG:5498
+      strategy: mixed
+      weight_threshold: "0.1/0.25/0.5/1/2"
+      output: "%tile_dir%/measured.tif"
+  - name: river_source
+    args:
+      weight: 0.5
+  - name: focus_sink
+    args: {target: multi_stack}
+  - name: ms_binary_cudem
+    args:
+      resolutions: [0.0000308641975308642, 0.0000925925925925926, 0.0002777777777777778, 0.0008333333333333334, 0.0025, 0.004166666666666667]
+      steps: 5
+      weights: [0.5, 0.5, 0.5, 0.25, 0.1]
+      blend_dists: [64, 32, 16, 8, 4, 2]
+      algos: [raster_fill, raster_fill, raster_fill, raster_fill, raster_fill, "raster_fill:max_dist=100"]
+      previous_tier_resampling: cubic_spline
+      barrier: osm
+      bathy_max_z: "ocean:-0.01,river:None,lake:None,wetland:None,estuary:0"
+      inland_decay_dist: 0
+      output: "%tile_dir%/dem.tif"
+```
+
+Run with `globato run recipe.yaml --outdir ./tile --shared-cache ./cache`.
+The numbers above illustrate a particular comparison. Choose weights and
+tiers for your sources. The River weight applies once per supported cell.
+It is independent of the training weights and model confidence.
+
+| Configuration | Input to interpolation |
+| --- | --- |
+| Hook omitted or `weight: 0` | Original stack. No River acquisition or fitting. |
+| Weight omitted | Original stack. Generate guidance only. |
+| Positive weight, no applicable channel or no eligible destination cells | Original stack. |
+| Positive weight and support | Separate combined stack. |
+
+Both `multi_stack` and `side_stack` followed by `stack_combine` supply the
+required measured stack and its `fusion-state` artifact. When replaying a
+local stack, declare its original state with the module hook
+`{name: set-entry, args: {key: artifacts, value: {fusion-state: /absolute/path/measured.fusion.tif}}}`.
+Use a north-up, square-cell GeoTIFF for interpolation. A missing, ambiguous
+or mismatched state on a ready source fails the run.
+
+River samples the published elevation by nearest neighbor on the measured
+grid. It checks support, connected water, channel permission, the estuary
+cut and classified water on that grid. Land, unknown cells, ocean and
+estuary cannot supply River points. Set `exclude_measured_from_source: true`
+to prevent all measured overlap on both grids.
+
+The child recipe reads the aligned raster into a fresh `side_stack`.
+`stack_combine` combines the measured FusionState first and River second.
+The strategy and thresholds default to those of the measured stack.
+Override `strategy` or `weight_threshold` on `river_source` to change only
+this second combination. With the example's `mixed` policy, weight 0.5
+fills gaps, replaces lower tiers, blends with weights from 0.5 up to
+but excluding 1, and preserves higher tiers. A mean strategy can blend
+every overlap. Interpolation has its own tier settings and can propagate
+changes beyond the source footprint.
+
+Each combination writes a fresh `admission-*/admission.json` under the
+River output. It records the weight, policy, measured-cell exclusion setting,
+supported cell count, source record, native side-stack receipt and paths to
+measured, modeled and combined products. The catalog
+publishes these as `river_admission`, `measured_stack`, `measured_fusion_state`,
+`river_aligned`, `river_side_stack`, `river_stack` and `river_fusion_state`.
+The downstream entry keys `multi_stack` and `fusion-state` now reference the
+combined pair. Use `focus_sink` with `target: multi_stack` for either stacking
+path. If `stack_combine` produced the measured stack, its existing focus
+target also follows the combined stack. Read observation counts from the
+measured stack because combined counts can include a model contribution.

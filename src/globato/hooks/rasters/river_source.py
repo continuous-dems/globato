@@ -1,11 +1,17 @@
 """Connect Fetchez acquisition to the prepared River source workflow."""
 
 from dataclasses import replace
+import json
 import math
+import shutil
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 
+import numpy as np
 import rasterio
+from pyproj import CRS
+from pyproj.exceptions import CRSError
+from rasterio.warp import reproject
 
 from fetchez.hooks import FetchHook
 from fetchez.recipe import Recipe
@@ -13,11 +19,19 @@ from fetchez.spatial import Region
 from fetchez.utils.artifacts import artifact_owner
 
 from globato.bathy.science.river.science.source_preparation.authoritative_support import (
+    eligible_river_water,
     is_finalized_multistack,
 )
 from globato.bathy.science.river.science.source_preparation.canonical_domain import (
     _expand_aoi,
 )
+from globato.bathy.science.shared.coastal_domain import read_water_domain
+from globato.bathy.science.shared.raster.vertical_reference import (
+    assert_compatible_vertical_references,
+    read_raster_vertical_reference,
+    write_raster_vertical_reference,
+)
+from globato.bathy.science.shared.source_products import _mask_on_grid
 from globato.bathy.science.shared.files import sha256_file, write_json
 from globato.bathy.science.shared.identity import canonical_fingerprint
 from globato.bathy.science.shared.prepared import run_prepared
@@ -27,6 +41,8 @@ from globato.bathy.science.shared.spatial import (
     require_aoi_wesn,
     require_projected_metre_crs,
 )
+from globato.hooks.sinks.multi_stack import MultiStackAccumulator
+from globato.hooks.transforms.point_pixels import fusion_state_schema_errors
 
 NHD_SERVICE = "https://hydro.nationalmap.gov/arcgis/rest/services/NHDPlus_HR/MapServer"
 
@@ -59,6 +75,115 @@ def _completed_stack(entries):
     return candidates.pop()
 
 
+def _measured_vertical_reference(measured, expected_epsg=None):
+    """Use the stack's actual metre-height reference, never a datum override."""
+    with rasterio.open(measured) as stack:
+        if stack.crs is None:
+            raise ValueError("Measured stack requires a horizontal CRS")
+        crs = CRS.from_wkt(stack.crs.to_wkt())
+    if not (crs.is_geographic or crs.is_projected) or (
+        not crs.is_compound and len(crs.axis_info) != 2
+    ):
+        raise ValueError("Measured stack requires a 2D or compound horizontal CRS")
+    reference = read_raster_vertical_reference(measured, allow_compound_crs=True)
+    epsg = int(reference.vertical_datum_epsg)
+    # Explicit raster tags can also describe a horizontal-only stack. Check
+    # that their EPSG code really identifies a metre-height vertical CRS.
+    try:
+        datum = CRS.from_epsg(epsg)
+    except CRSError as exc:
+        raise ValueError(f"Unrecognized measured vertical EPSG:{epsg}") from exc
+    axes = datum.axis_info
+    if (
+        not datum.is_vertical
+        or len(axes) != 1
+        or axes[0].direction != "up"
+        or axes[0].unit_conversion_factor != 1.0
+    ):
+        raise ValueError(f"Expected a metre-height vertical CRS, got EPSG:{epsg}")
+    if expected_epsg is not None and expected_epsg != epsg:
+        raise ValueError(
+            f"River vertical_epsg={expected_epsg} conflicts with measured EPSG:{epsg}"
+        )
+    return reference
+
+
+def _measured_state(entries, measured):
+    """Require the original accumulation, including counts and weighted sums."""
+    states = set()
+    for _, entry in entries:
+        artifacts = entry.get("artifacts") or {}
+        if "fusion-state" in artifacts:
+            if not artifacts["fusion-state"]:
+                raise ValueError("Missing declared measured fusion-state")
+            states.add(Path(artifacts["fusion-state"]).resolve())
+    if len(states) != 1:
+        raise ValueError("Weighted River requires one measured fusion-state artifact")
+    path = states.pop()
+    with rasterio.open(measured) as stack, rasterio.open(path) as state:
+        if fusion_state_schema_errors(state) or (
+            state.crs,
+            state.transform,
+            state.shape,
+        ) != (stack.crs, stack.transform, stack.shape):
+            raise ValueError("Incompatible measured FusionState or grid")
+        # A replay can point at a different survey on an identical grid.
+        for _, window in state.block_windows(1):
+            expected = MultiStackAccumulator.finalized_block(
+                state.read(window=window), stack.nodata
+            )
+            if not np.array_equal(stack.read(window=window), expected, equal_nan=True):
+                raise ValueError("Measured FusionState does not match MultiStack")
+    return str(path)
+
+
+def _align_river(report, stack, path, exclude_measured):
+    """Recheck publication limits on the receiving grid after nearest sampling."""
+    source = report["accepted_source"]
+    masks = report["output_receipts"]
+    with rasterio.open(source["elevation"]) as src:
+        horizontal = CRS.from_wkt(stack.crs.to_wkt()).to_2d()
+        values = np.full(stack.shape, src.nodata, dtype="float32")
+        reproject(
+            src.read(1),
+            values,
+            src_transform=src.transform,
+            src_crs=CRS.from_wkt(src.crs.to_wkt()).to_2d(),
+            src_nodata=src.nodata,
+            dst_transform=stack.transform,
+            dst_crs=horizontal,
+            dst_nodata=src.nodata,
+        )
+        valid = np.isfinite(values) & (values != src.nodata)
+        valid &= read_water_domain(source["support"], stack)
+        valid &= read_water_domain(masks["connected_water_mask"]["path"], stack)
+        valid &= _mask_on_grid(masks["river_domain_mask"]["path"], stack, exclude=False)
+        valid &= ~read_water_domain(masks["estuary_clip_mask"]["path"], stack)
+        valid &= eligible_river_water(
+            report["inputs"]["osm_topology"]["path"], stack, horizontal
+        )
+        if exclude_measured:
+            valid &= ~np.ma.filled(stack.read(2, masked=True) > 0, False)
+        count = int(valid.sum())
+        if not count:
+            return 0
+        values[~valid] = src.nodata
+        profile = src.profile.copy()
+        profile.pop("blockysize", None)
+        profile.pop("blockxsize", None)
+        profile.update(
+            driver="GTiff",
+            width=stack.width,
+            height=stack.height,
+            transform=stack.transform,
+            crs=stack.crs,
+        )
+        with rasterio.open(path, "w", **profile) as dst:
+            dst.write(values, 1)
+            dst.update_tags(**src.tags())
+    return count
+
+
 def _local_input(path):
     if path is None:
         return None
@@ -77,12 +202,12 @@ class RiverSourceHook(FetchHook):
 
     def __init__(
         self,
-        working_crs,
-        resolution_m,
-        osm_resolution,
-        osm_margin_cells,
+        working_crs=None,
+        resolution_m=10.0,
+        osm_resolution=None,
+        osm_margin_cells=72,
         *,
-        vertical_epsg=5703,
+        vertical_epsg=None,
         source_aoi=None,
         solve_domain=None,
         seed_aoi=None,
@@ -94,12 +219,35 @@ class RiverSourceHook(FetchHook):
         output="river",
         river=None,
         exclude_measured_from_source=False,
+        weight=None,
+        strategy=None,
+        weight_threshold=None,
         **kwargs,
     ):
         super().__init__(**kwargs)
-        self.working_crs = require_projected_metre_crs(working_crs)
+        self.weight = None if weight is None else float(weight)
+        if isinstance(weight, bool) or (
+            self.weight is not None
+            and (not math.isfinite(self.weight) or self.weight < 0)
+        ):
+            raise ValueError("River weight must be finite and nonnegative")
+        self.strategy = strategy
+        self.weight_threshold = weight_threshold
+        self.working_crs = (
+            None if working_crs is None else require_projected_metre_crs(working_crs)
+        )
+        if (
+            self.working_crs is not None
+            and len(CRS.from_user_input(self.working_crs).axis_info) != 2
+        ):
+            raise ValueError("River working_crs must be a horizontal 2D projected CRS")
         self.resolution_m = float(resolution_m)
-        self.osm_resolution = float(osm_resolution)
+        # Preserve the established geographic increment at the 10 m default.
+        self.osm_resolution = (
+            self.resolution_m / 10.0 * 0.00008983111749910169
+            if osm_resolution is None
+            else float(osm_resolution)
+        )
         if not all(
             math.isfinite(v) and v > 0 for v in (self.resolution_m, self.osm_resolution)
         ):
@@ -111,7 +259,9 @@ class RiverSourceHook(FetchHook):
         self.osm_margin_cells = osm_margin_cells
         if type(exclude_measured_from_source) is not bool:
             raise ValueError("exclude_measured_from_source must be a boolean")
-        self.vertical_epsg = int(vertical_epsg)
+        if vertical_epsg is not None and not str(vertical_epsg).isdigit():
+            raise ValueError("vertical_epsg must be an integer EPSG code")
+        self.vertical_epsg = None if vertical_epsg is None else int(vertical_epsg)
         self.source_aoi = source_aoi
         self.solve_domain = solve_domain
         self.seed_aoi = seed_aoi
@@ -206,7 +356,156 @@ class RiverSourceHook(FetchHook):
                 Path(converted).replace(target)
         return str(target)
 
+    def _combine(self, entries, measured, report, output):
+        state = _measured_state(entries, measured)
+        work = Path(mkdtemp(prefix="admission-", dir=output))
+        try:
+            products = self._stack_river(measured, state, report, work)
+        except Exception:
+            # Remove only this failed attempt. Prior admissions remain usable.
+            shutil.rmtree(work, ignore_errors=True)
+            raise
+        if not products:
+            work.rmdir()
+            return entries
+
+        for name, path in products.items():
+            self.context.artifacts.publish(name, path, owner=artifact_owner(self))
+        # Keep the original source entries and measured artifacts available.
+        combined = []
+        for module, entry in entries:
+            targets = dict(entry.get("artifacts") or {})
+            # stack_combine publishes two aliases for the same stack. Keep
+            # either focus_sink target paired with the combined state.
+            if (
+                targets.get("stack_combine")
+                and Path(targets["stack_combine"]).resolve() == measured
+            ):
+                targets["stack_combine"] = products["river_stack"]
+            targets["multi_stack"] = products["river_stack"]
+            targets["fusion-state"] = products["river_fusion_state"]
+            combined.append((module, dict(entry, artifacts=targets)))
+        return combined
+
+    def _stack_river(self, measured, state, report, work):
+        """Build the model side-stack and combine it with the original state."""
+        aligned = work / "river_aligned.tif"
+        with rasterio.open(measured) as stack:
+            if (
+                stack.transform.a <= 0
+                or stack.transform.a != -stack.transform.e
+                or stack.transform.b
+                or stack.transform.d
+            ):
+                raise ValueError("Weighted River requires a north-up square-cell stack")
+            count = _align_river(
+                report, stack, aligned, self.exclude_measured_from_source
+            )
+            if not count:
+                return None
+            west, south, east, north = stack.bounds
+            region = Region(west, east, south, north)
+            region.srs = stack.crs.to_string()
+            grid = dict(res=stack.transform.a, crs=region.srs)
+            policy = dict(
+                strategy=self.strategy or stack.tags()["GLOBATO_STACK_STRATEGY"],
+                weight_threshold=self.weight_threshold
+                if self.weight_threshold is not None
+                else "/".join(
+                    map(str, json.loads(stack.tags()["GLOBATO_WEIGHT_TIERS"]))
+                ),
+            )
+            combine = dict(
+                **grid, **policy, ndv=stack.nodata, output=str(work / "combined.tif")
+            )
+
+        # Only River needs a stream. The two local modules supply the grid
+        # region and keep the measured state first in the native reduction.
+        measured_input = {"key": "artifacts", "value": {"side-stack": state}}
+        side_args = dict(**grid, fresh=True, cache_dir=str(work))
+        recipe = Recipe.from_dict(
+            {
+                "modules": [
+                    {
+                        "id": "measured",
+                        "module": "local_fs",
+                        "args": {"paths": [state]},
+                        "hooks": [{"name": "set-entry", "args": measured_input}],
+                    },
+                    {
+                        "id": "river",
+                        "module": "local_fs",
+                        "args": {"paths": [str(aligned)], "weight": self.weight},
+                        "hooks": [
+                            {"name": "stream-init"},
+                            {"name": "side_stack", "args": side_args},
+                        ],
+                    },
+                ],
+                "global_hooks": [{"name": "stack_combine", "args": combine}],
+            }
+        )
+        context = replace(
+            self.context.plan.recipe_context,
+            region=region,
+            region_srs=region.srs,
+            name="river-stack",
+            outdir=work,
+            tile_dir=work,
+            shared_cache=None,
+        )
+        result = self.context.execute(recipe.compile(context))
+        if [m.instance_id for m, _ in result.entries] != ["measured", "river"]:
+            raise RuntimeError("Expected measured and River stack inputs, in order")
+        _, model = result.entries[1]
+        artifacts = model["artifacts"]
+        side = artifacts["side-stack"]
+        side_receipt = model.get("_sidestack_receipt")
+        if (
+            not side_receipt
+            or side_receipt["path"] != str(Path(side).resolve())
+            or Path(result.entries[0][1]["artifacts"]["side-stack"]).resolve()
+            != Path(state)
+        ):
+            raise RuntimeError("River side-stack did not complete")
+        with rasterio.open(side) as src:
+            if int(src.tags()["GLOBATO_POINT_COUNT"]) != count:
+                raise RuntimeError(
+                    "River side-stack lost or duplicated supported cells"
+                )
+        products = {
+            "measured_stack": str(measured),
+            "measured_fusion_state": state,
+            "river_aligned": str(aligned),
+            "river_side_stack": side,
+            "river_stack": artifacts["multi_stack"],
+            "river_fusion_state": artifacts["fusion-state"],
+        }
+        receipt = work / "admission.json"
+        write_raster_vertical_reference(
+            products["river_stack"],
+            read_raster_vertical_reference(measured, allow_compound_crs=True),
+            role="measured_and_modeled_stack",
+            extra_tags={"RIVER_ADMISSION": receipt.name},
+        )
+        write_json(
+            receipt,
+            dict(
+                products,
+                supported_cells=count,
+                side_stack_receipt=side_receipt,
+                exclude_measured_from_source=self.exclude_measured_from_source,
+                weight=self.weight,
+                **policy,
+                river_source_record=report["accepted_source"]["record"],
+            ),
+        )
+        products["river_admission"] = str(receipt)
+        return products
+
     def run(self, entries):
+        if self.weight == 0:
+            return entries
         context = self.context
         if (
             context is None
@@ -219,10 +518,18 @@ class RiverSourceHook(FetchHook):
         if region is None:
             raise ValueError("river_source requires a recipe region")
         measured = _completed_stack(entries)
+        reference = _measured_vertical_reference(measured, self.vertical_epsg)
         aoi = format_aoi_wesn(tuple(region.warp("EPSG:4326").to_list()[:4]))
         source_aoi = self.source_aoi or aoi
         if not aoi_contains(source_aoi, aoi):
             raise ValueError("source_aoi must contain the River export region")
+        working_crs = self.working_crs
+        if working_crs is None:
+            from globato.bathy.science.river.science.source_preparation.river_network import (
+                _projected_crs_for,
+            )
+
+            working_crs = require_projected_metre_crs(_projected_crs_for(source_aoi))
         nhd_aoi = self.nhd_aoi or _expand_aoi(source_aoi, 2.0)
         if not aoi_contains(nhd_aoi, source_aoi):
             raise ValueError("nhd_aoi must contain source_aoi")
@@ -256,9 +563,9 @@ class RiverSourceHook(FetchHook):
             source_aoi=source_aoi,
             solve_domain=self.solve_domain,
             seed_aoi=self.seed_aoi,
-            working_crs=self.working_crs,
+            working_crs=working_crs,
             resolution_m=self.resolution_m,
-            vertical_epsg=self.vertical_epsg,
+            vertical_epsg=int(reference.vertical_datum_epsg),
             measured_values=str(measured),
             nhd_aoi=nhd_aoi,
             nhd_snap_m=self.nhd_snap_m,
@@ -284,10 +591,20 @@ class RiverSourceHook(FetchHook):
         )
         source = report["accepted_source"]
         if source:
+            assert_compatible_vertical_references(
+                {
+                    "measured": reference,
+                    "river": read_raster_vertical_reference(
+                        source["elevation"], allow_compound_crs=True
+                    ),
+                }
+            )
             for name, key in (
                 ("river_source", "elevation"),
                 ("river_support", "support"),
                 ("river_source_record", "record"),
             ):
                 context.artifacts.publish(name, source[key], owner=owner)
+            if self.weight is not None:
+                return self._combine(entries, measured, report, output)
         return entries
