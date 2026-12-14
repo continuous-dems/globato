@@ -22,6 +22,7 @@ import numpy as np
 import rasterio
 from rasterio.windows import Window
 from typing import Any
+from tqdm.auto import tqdm
 
 from fetchez.hooks import FetchHook
 from fetchez.utils import str2bool
@@ -142,17 +143,28 @@ def _build_global_state(paths: list[str], output: str, profile: dict[str, Any]) 
                 "GLOBATO_FUSION_ROLE": "collection-global",
             },
         )
+        logger.info(f"zero state initialized: {tmp}")
+        with tqdm(
+            total=len(paths),
+            unit="file",
+            desc="Building fusion state.",
+            leave=False,
+        ) as pbar:
+            with rasterio.open(tmp, "r+") as dst:
+                for path in paths:
+                    with rasterio.open(path) as src:
+                        for _, window in src.block_windows(1):
+                            state = dst.read(window=window)
+                            state += src.read(window=window).astype(
+                                np.float64, copy=False
+                            )
+                            dst.write(state, window=window)
 
-        with rasterio.open(tmp, "r+") as dst:
-            for path in paths:
-                with rasterio.open(path) as src:
-                    for _, window in src.block_windows(1):
-                        state = dst.read(window=window)
-                        state += src.read(window=window).astype(np.float64, copy=False)
-                        dst.write(state, window=window)
+                    pbar.update(1)
 
         os.replace(tmp, output)
         return output
+
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
@@ -522,26 +534,33 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
         candidates = []
         duplicates = {}
         seen = set()
+
         for mod, entry in entries:
             path = (entry.get("artifacts") or {}).get(self.source_artifact)
             if not path:
                 continue
+
             path = str(Path(path).resolve())
             duplicates.setdefault(path, []).append(entry)
             if path in seen:
-                # One source artifact must not be counted twice.
                 continue
+
             seen.add(path)
             if not os.path.isfile(path):
                 raise FileNotFoundError(
                     f"QC source artifact is not materialized: {path}"
                 )
+
             candidates.append((entry, path))
+
+        logger.info("Fusion entries parsed.")
         if not candidates:
             logger.info("fusion_consistency: no %s artifacts", self.source_artifact)
             return entries
+
         paths = [item[1] for item in candidates]
         profile: dict[str, Any] = _validate_compatible(paths)
+
         # Validates tags/version/dtype in addition to the matching grid.
         for path in paths:
             with rasterio.open(path) as src:
@@ -550,11 +569,20 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
                     "GLOBATO_FUSION_VERSION"
                 ) != str(FUSION_STATE_VERSION):
                     raise ValueError(f"Invalid FusionState schema/version: {path}")
+
                 if any(dtype != "float64" for dtype in src.dtypes):
                     raise ValueError(f"FusionState must be float64: {path}")
-        root = Path(self.cache_dir or Path(paths[0]).parent)
+
+        logger.info("Fusion paths built.")
+        try:
+            plan_outdir = self.context.plan.recipe_context.outdir
+        except Exception:
+            plan_outdir = None
+
+        root = Path(self.cache_dir or plan_outdir or Path(paths[0]).parent)
         root.mkdir(parents=True, exist_ok=True)
         identity = []
+
         for entry, path in candidates:
             with rasterio.open(path) as src:
                 stat = os.stat(path)
@@ -567,18 +595,24 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
                         _group_key(entry, path, self.group_by),
                     )
                 )
+
+        logger.info("Fusion candidates built.")
         key = hashlib.sha256(
             json.dumps(
                 {"inputs": identity, "settings": self._settings()}, sort_keys=True
             ).encode()
         ).hexdigest()[:20]
         global_path = root / f"fusion_consistency_global_{key}.tif"
+
         # Rebuild aggregate each invocation: cheap and eliminates stale reference risks.
         _build_global_state(paths, str(global_path), profile)
         groups = {}
         for entry, path in candidates:
             group_key = _group_key(entry, path, self.group_by)
             groups.setdefault(group_key, []).append(path)
+
+        logger.info("Fusion groups built.")
+
         group_paths = {}
         try:
             for group_key, group_files in groups.items():
@@ -589,6 +623,7 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
                     group_path = root / f"fusion_consistency_group_{gkey}.tif"
                     _build_global_state(group_files, str(group_path), profile)
                     group_paths[group_key] = str(group_path)
+
             group_health = {
                 group_key: self._group_health(path, str(global_path))
                 for group_key, path in group_paths.items()
@@ -618,6 +653,7 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
                 debug_this = self._debug_selected(entry, source_path, group_key)
                 debug_path = None
                 debug_staging = None
+
                 if debug_this:
                     debug_root = (
                         Path(self.debug_dir)
@@ -635,6 +671,7 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
                     )
                     os.close(fd)
                     os.unlink(debug_staging)
+
                 # Evaluate the quality of the individual source against the
                 # rest of its survey. This catches consistently bad lines that
                 # coherence alone could otherwise protect.
@@ -677,6 +714,7 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
                                 )
                             for index, band in enumerate(FUSION_BANDS, 1):
                                 dst.set_band_description(index, band)
+
                             tags = src.tags().copy()
                             tags.update(
                                 GLOBATO_DATATYPE="FUSION_STATE",
@@ -712,8 +750,10 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
                                     debug_dst.write(debug_data, window=window)
                                 else:
                                     factor, window_metrics = result
+
                                 for metric, count in window_metrics.items():
                                     internal_counts[metric] += count
+
                                 filtered, removed = _filter_fusion_state(
                                     source,
                                     factor,
@@ -728,19 +768,24 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
                                 )
                                 removed_cells += int(np.count_nonzero(removed))
                                 dst.write(filtered, window=window)
+
                     os.replace(staging, qc_path)
                     if debug_this:
                         os.replace(debug_staging, debug_path)
+
                 finally:
                     if os.path.exists(staging):
                         os.unlink(staging)
+
                     if debug_staging and os.path.exists(debug_staging):
                         os.unlink(debug_staging)
+
                 if adjusted_cells == 0 and self.reuse_unchanged:
                     qc_path.unlink(missing_ok=True)
                     published_path = source_path
                 else:
                     published_path = str(qc_path)
+
                 qc_metrics = {
                     "group": group_key,
                     "populated_cells": populated,
@@ -758,6 +803,7 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
                     )
                     if debug_this:
                         associated["artifacts"][self.debug_artifact] = str(debug_path)
+
                     associated.setdefault("metadata", {})["fusion_consistency"] = (
                         qc_metrics.copy()
                     )
@@ -778,6 +824,7 @@ class FusionConsistency(ConsistencyScoring, FetchHook):
                 for path in set(group_paths.values()) - set(paths):
                     Path(path).unlink(missing_ok=True)
                 global_path.unlink(missing_ok=True)
+
         return entries
 
     def teardown(self):
