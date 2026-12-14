@@ -3,10 +3,12 @@
 import geopandas as gpd
 import pandas as pd
 import pytest
+from pyproj import Transformer
 from shapely.geometry import LineString, MultiLineString, box
 
 from globato.bathy.science.river.science.source_preparation.river_network import (
     _projected_crs_for,
+    _remove_tiny_retraces,
     nhd_network_layers,
 )
 from globato.bathy.science.shared.spatial import aoi_geometry
@@ -248,3 +250,47 @@ def test_self_intersecting_flowline_is_rejected_before_clipping():
             network_aoi="-71.05/-71.00/42.77/42.80",
             snap_m=30,
         )
+
+
+def test_tiny_exact_retrace_preserves_reach_endpoints_and_connectivity():
+    a, b = (-71.04, 42.78), (-71.04, 42.7800008)
+    c, d = (-71.03, 42.78), (-71.02, 42.78)
+    line = LineString([a, b, a, c])
+    flowlines = gpd.GeoDataFrame(
+        {"NHDPlusID": [10, 20], "FromNode": [1, 2], "ToNode": [2, 3]},
+        geometry=[line, LineString([c, d])],
+        crs=4326,
+    )
+    areas = gpd.GeoDataFrame(
+        {"FType": [460]}, geometry=[box(-71.045, 42.777, -71.015, 42.783)], crs=4326
+    )
+    options = dict(
+        raw_flowlines=flowlines,
+        raw_areas=areas,
+        network_aoi="-71.05/-71.00/42.77/42.80",
+        snap_m=30,
+    )
+    actual = dict(nhd_network_layers(**options))["graph_edges"]
+    assert not flowlines.geometry.iloc[0].is_simple
+    flowlines.loc[0, "geometry"] = LineString([a, c])
+    expected = dict(nhd_network_layers(**options))["graph_edges"]
+    assert actual["from_node"].tolist() == [1, 2]
+    assert actual["to_node"].tolist() == [2, 3]
+    assert actual["component_id"].nunique() == 1
+    pd.testing.assert_frame_equal(actual, expected)
+    # A long out-and-back is not an innocuous coordinate spike.
+    flowlines.loc[0, "geometry"] = LineString([a, (-71.04, 42.781), a, c])
+    with pytest.raises(ValueError, match="must not self-intersect"):
+        nhd_network_layers(**options)
+
+
+@pytest.mark.parametrize("spike_m, repaired", [(0.5, True), (0.75, False)])
+def test_tiny_retraces_respect_total_length_limit(spike_m, repaired):
+    a, c, d = (400000, 4700000), (400002, 4700000), (400004, 4700000)
+    b = (a[0], a[1] + spike_m)
+    e = (c[0], c[1] + spike_m)
+    line = LineString([a, b, a, c, e, c, d])
+    transformer = Transformer.from_crs(32619, 32619, always_xy=True)
+    result = _remove_tiny_retraces(line, transformer)
+    expected = [a, c, d] if repaired else list(line.coords)
+    assert list(result.coords) == expected
