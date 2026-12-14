@@ -1,3 +1,5 @@
+import json
+
 import geopandas as gpd
 import numpy as np
 import pytest
@@ -72,7 +74,7 @@ def test_bed_donors_are_screened_before_alignment(tmp_path, use_topology):
         assert ds.read(2, masked=True).compressed().tolist() == [9.0, 0.5]
 
 
-def test_bank_only_prepared_run_declines(tmp_path):
+def test_bank_only_prepared_depth_modes(tmp_path):
     request = _write_reach_inputs(tmp_path)
     source = tmp_path / "measured.tif"
     with rasterio.open(source, "r+") as ds:
@@ -90,12 +92,57 @@ def test_bank_only_prepared_run_declines(tmp_path):
         wet = ds.read(1)
         wet[distance >= 15, :] = 0
         ds.write(wet, 1)
+    config = json.loads(request.read_text())
+    config["river"] = {"depth_mode": "measured"}
+    request.write_text(json.dumps(config))
     result = run_prepared(
         inputs_file=request, out_dir=tmp_path / "result", cache_root=tmp_path / "cache"
     )
     assert result["status"] == "not_applicable"
     assert result["details"]["reason"] == "no_measured_river_bed_support"
     assert source.read_bytes() == before
+
+    cache = tmp_path / "cache"
+    for name, depth in (
+        ("prior", 1.0),
+        ("repeat", 1.0),
+        ("different_prior", 2.0),
+        ("fixed", 2.0),
+    ):
+        config.pop("river", None)
+        if name == "different_prior":
+            config["river"] = {"depth": depth}
+        elif name == "fixed":
+            config["river"] = {"depth": depth, "depth_mode": "fixed"}
+        request.write_text(json.dumps(config))
+        result = run_prepared(
+            inputs_file=request, out_dir=tmp_path / name, cache_root=cache
+        )
+        assert result["status"] == "ready", result
+        assert result["accepted_source"]["pixel_count"] > 0
+        metrics = result["details"]["metrics"]
+        assert metrics["measured_bed"]["finite_bed_count"] == 0
+        assert metrics["observed_offsets"]["finite_count"] == 0
+        assert metrics["modeled_offsets"]["global_observed_median_offset_m"] is None
+        assert metrics["modeled_offsets"]["configured_depth_prior_used_m"] == depth
+        assert metrics["modeled_offsets"]["depth_mode"] == (
+            "fixed" if name == "fixed" else "auto"
+        )
+        assert metrics["cache_stages"]["scientific_products"] == (
+            "HIT" if name == "repeat" else "BUILT"
+        )
+        science = metrics["scientific_outputs"]["river_science"]
+        frame = gpd.read_file(science, layer="centerline_solution")
+        assert set(frame["offset_source"]) == {
+            "hydraulic_geometry_configured_prior_scaffold"
+        }
+        assert frame["observed_offset_m"].isna().all()
+        np.testing.assert_allclose(frame["offset_modeled_m"], depth)
+        np.testing.assert_allclose(
+            frame["bed_backbone_raw_z_m"], frame["wse_proxy_z_m"] - depth
+        )
+        assert frame["river_surface_uncertainty_m"].isna().all()
+        assert source.read_bytes() == before
 
 
 def test_prepared_raster_requires_unscaled_values(tmp_path):
@@ -134,3 +181,47 @@ def test_science_cache_tracks_network_and_weight_roles(tmp_path):
             ]
             bed = gpd.read_file(science, layer="measured_bed")
             assert set(bed["bed_model_weight"]) == {1.0}
+
+
+def test_prepared_fixed_depth_ignores_measured_anchors(tmp_path):
+    request = _write_reach_inputs(tmp_path)
+    config = json.loads(request.read_text())
+    source = tmp_path / "measured.tif"
+    before = source.read_bytes()
+    reports = {}
+    for name, settings in (
+        ("auto", {}),
+        ("measured", {"depth_mode": "measured"}),
+        ("fixed", {"depth": 3.0, "depth_mode": "fixed"}),
+    ):
+        config["river"] = settings
+        request.write_text(json.dumps(config))
+        report = run_prepared(
+            inputs_file=request, out_dir=tmp_path / name, cache_root=tmp_path / "cache"
+        )
+        assert report["status"] == "ready", report
+        metrics = report["details"]["metrics"]
+        assert metrics["observed_offsets"]["finite_count"] > 0
+        frame = gpd.read_file(
+            metrics["scientific_outputs"]["river_science"], layer="centerline_solution"
+        )
+        if name == "fixed":
+            assert metrics["modeled_offsets"]["configured_depth_prior_used_m"] == 3.0
+            assert frame["observed_offset_m"].isna().all()
+            assert frame["river_surface_uncertainty_m"].isna().all()
+            np.testing.assert_allclose(frame["offset_modeled_m"], 3.0)
+            np.testing.assert_allclose(
+                frame["bed_backbone_raw_z_m"], frame["wse_proxy_z_m"] - 3.0
+            )
+        else:
+            assert metrics["modeled_offsets"]["configured_depth_prior_used_m"] is None
+            assert frame["observed_offset_m"].notna().any()
+        reports[name] = report
+        assert source.read_bytes() == before
+    from globato.bathy.science.shared.identity import stable_raster_data_identity
+
+    assert stable_raster_data_identity(
+        reports["auto"]["accepted_source"]["elevation"]
+    ) == stable_raster_data_identity(
+        reports["measured"]["accepted_source"]["elevation"]
+    )

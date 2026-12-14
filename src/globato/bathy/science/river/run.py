@@ -18,6 +18,7 @@ import time
 from typing import Any
 
 
+from globato.bathy.science.river.configuration import RiverConfig
 from globato.bathy.science.shared.source_products import (
     ElevationSource,
     publish_elevation_source,
@@ -164,13 +165,23 @@ def _river_step(
     )
 
 
-def _require_measurement_support(metrics: dict[str, Any]) -> None:
+def _require_measurement_support(
+    metrics: dict[str, Any], *, config: RiverConfig
+) -> None:
     if int(metrics["wse"]["centerline_supported_count"] or 0) <= 0:
         raise RiverProviderNotApplicableError(
             "no_centerline_wse_support",
             "No centerline record had measured bank-edge water-surface support",
         )
+    if config.depth_mode == "fixed":
+        return
     if int(metrics["measured_bed"]["finite_bed_count"] or 0) <= 0:
+        # Auto must not bypass QC when bed observations exist but all offsets fail.
+        if (
+            config.depth_mode == "auto"
+            and int(metrics["observed_offsets"]["finite_count"] or 0) == 0
+        ):
+            return
         raise RiverProviderNotApplicableError(
             "no_measured_river_bed_support",
             "No finite authoritative river-bed measurements were available",
@@ -334,7 +345,12 @@ def _run_river_science(ctx: RiverWorkflowContext) -> RiverWorkflowPipelineResult
                 measurement_metrics["observed_offsets"].get("rejection_reasons") or {}
             ),
         )
-        _require_measurement_support(measurement_metrics)
+        _require_measurement_support(measurement_metrics, config=ctx.cfg.river)
+        logger.info(
+            "[RIVER][DEPTH] mode=%s assumed_depth=%s m",
+            ctx.cfg.river.depth_mode,
+            ctx.cfg.river.depth,
+        )
 
     with _river_step(
         logger, 4, "Build the centerline bed backbone", cache_reused=cache_reused
@@ -453,6 +469,9 @@ def execute_river_application(
             "canonical_system_id": pipeline.canonical_system_id,
             "cache_key": pipeline.cache_key,
             "quality": "advisory_support_not_calibrated_probability",
+            "configured_depth_prior_used_m": pipeline.science_metrics[
+                "modeled_offsets"
+            ].get("configured_depth_prior_used_m"),
         },
     )
     return product, {

@@ -541,7 +541,10 @@ def _river_backbone_support_components(
     )
     hydraulic_unmeasured = (
         support_class.eq("hydraulic_geometry_unmeasured").to_numpy()
-        & source.str.startswith("hydraulic_geometry_global_prior_scaffold").to_numpy()
+        & (
+            source.str.startswith("hydraulic_geometry_global_prior_scaffold")
+            | source.eq("hydraulic_geometry_configured_prior_scaffold")
+        ).to_numpy()
     )
     if np.any(hydraulic_unmeasured):
         offset_weight[hydraulic_unmeasured] = (
