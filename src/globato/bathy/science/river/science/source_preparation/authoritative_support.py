@@ -43,7 +43,10 @@ def _align_measurement_band(src, band, template, src_crs):
 
 
 def eligible_river_water(topology, grid, src_crs):
-    """Require explicit wet cells outside mapped land, estuary and ocean."""
+    """Require explicit wet cells outside mapped land and ocean.
+
+    The caller intersects this with the morphology-based River domain, which
+    excludes broad estuaries and admits only supported confined tidal channels."""
     from globato.coast_refine.water_domain import (
         LAND_CLASSES,
         WATER_CLASSES,
@@ -57,7 +60,7 @@ def eligible_river_water(topology, grid, src_crs):
         src_crs,
         LAND_CLASSES,
         WATER_CLASSES,
-        {"ocean", "estuary"},
+        {"ocean"},
         reproject=True,
     )
     return water & ~(land | excluded)

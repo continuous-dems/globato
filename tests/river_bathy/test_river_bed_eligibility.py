@@ -225,3 +225,46 @@ def test_prepared_fixed_depth_ignores_measured_anchors(tmp_path):
     ) == stable_raster_data_identity(
         reports["measured"]["accepted_source"]["elevation"]
     )
+
+
+def test_tidal_bed_donors_follow_domain_not_estuary_label(tmp_path):
+    profile = dict(
+        driver="GTiff",
+        crs="EPSG:32619",
+        width=4,
+        height=1,
+        transform=from_origin(325000, 4745010, 10, 10),
+    )
+    source, domain, target = (
+        tmp_path / f"{name}.tif" for name in ("source", "domain", "target")
+    )
+    with rasterio.open(
+        source, "w", **profile, dtype="float32", count=1, nodata=-9999
+    ) as ds:
+        ds.write(np.array([[1.0, 2.0, 3.0, 4.0]], dtype="float32"), 1)
+    with rasterio.open(domain, "w", **profile, dtype="uint8", count=1) as ds:
+        ds.write(np.array([[1, 0, 1, 1]], dtype="uint8"), 1)
+    with rasterio.open(target, "w", **profile, dtype="float32", count=1):
+        pass
+    topology = tmp_path / "topology.geojson"
+    gpd.GeoDataFrame(
+        {"class": ["estuary", "ocean", "land"]},
+        geometry=[
+            box(325000, 4745000, 325020, 4745010),
+            box(325020, 4745000, 325030, 4745010),
+            box(325030, 4745000, 325040, 4745010),
+        ],
+        crs=32619,
+    ).to_crs(4326).to_file(topology)
+    bed = tmp_path / "bed.tif"
+    materialize_prepared_authoritative_measurements(
+        measured_values=source,
+        template_path=target,
+        authoritative_out_path=tmp_path / "all.tif",
+        support_mask_out_path=tmp_path / "support.tif",
+        bed_output=bed,
+        bed_domain_mask=domain,
+        bed_osm_topology=topology,
+    )
+    with rasterio.open(bed) as ds:
+        assert ds.read(1, masked=True).compressed().tolist() == [1.0]

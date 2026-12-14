@@ -55,7 +55,7 @@ modeled depth; existing longitudinal, confluence and channel-surface methods
 still apply. The assumed depth is not measured bathymetry or an accuracy
 estimate. Centerline source labels and metrics distinguish its use. All modes
 require measured water-surface support and obey existing publication masks,
-including estuary exclusion. Fixed mode does not overwrite the original measured
+including broad-estuary exclusion. Fixed mode does not overwrite the original measured
 stack; the receiving Globato recipe determines admission using native weights.
 
 For a finalized MultiStack, River reads band 1 for elevation and band 3 for
@@ -205,7 +205,7 @@ uses `working_crs` and `resolution_m` on the outward-aligned source bounds.
 2. Rasterize the canonical NHD Stream/River polygons. On coastal systems,
    evaluate the outlet mainstem width using twice the distance to the nearest
    outside-channel cell, sampled along the flowline. The outlet sample must
-   be within 200 m of marine evidence plus half a raster-cell diagonal.
+   be within 200 m of mapped ocean or estuary evidence plus half a raster-cell diagonal.
 3. Locate the first sustained widening to at least three times the upstream
    reference width. The reference is the median of the upstream half of the
    smoothed profile (500 m running-median window). Require at least 500 m
@@ -219,7 +219,14 @@ uses `working_crs` and `resolution_m` on the outward-aligned source bounds.
    is an error, not an inland fallback. A bypass around the cut is not
    a successful partition.
 4. Intersect the remaining channel with the selected explicit OSM water.
-   Exclude mapped estuary and ocean even if a geometric cut succeeds.
+   Always exclude mapped ocean. A mapped estuary label alone is not a
+   tidal-channel cutoff: retain an upstream mapped channel component only
+   if at least 500 m of upstream non-estuary width reference and 500 m of
+   sampled mapped channel support a confined channel. Its full component
+   width must remain below three times that upstream reference; retain the
+   geometric downstream cut and conservatively exclude broad or insufficiently
+   sampled mapped components. This does not determine the head of tide, and
+   classification can depend on available source extent.
    Automatic coastal preparation requires either a geometric partition or
    mapped estuary in the channel. Supply verified prepared inland masks when
    the coastal boundary is unresolved. Inland channels need no coastal cut.
@@ -245,7 +252,7 @@ The generated files have two different grid contracts:
 | `osm_connected_water.tif` | Geographic OSM grid; selected explicitly wet components. |
 | `marine_water.tif` | Geographic OSM grid; explicit ocean cells within those components, not the entire ocean-connected river. |
 | `river_domain.tif` | Projected River grid; eligible NHD channel cells after water and estuary screening. |
-| `estuary_clip_mask.tif` | Projected River grid; downstream channel component excluded by the geometric cut. |
+| `estuary_clip_mask.tif` | Projected River grid; excluded downstream channel and unresolved or broad mapped estuary cells. |
 | `estuary_transition_mask.tif` | Projected River grid; remaining channel within 500 m of the clipped component, before OSM screening. |
 
 All five masks use binary values (1 denotes membership). The generated
@@ -466,8 +473,8 @@ or mismatched state on a ready source fails the run.
 
 River samples the published elevation by nearest neighbor on the measured
 grid. It checks support, connected water, channel permission, the estuary
-cut and classified water on that grid. Land, unknown cells, ocean and
-estuary cannot supply River points. Set `exclude_measured_from_source: true`
+cut and classified water on that grid. Land, unknown cells, open ocean and excluded broad estuary cannot supply
+River points. Confined tidal channels that pass the domain checks may supply points. Set `exclude_measured_from_source: true`
 to prevent all measured overlap on both grids.
 
 The child recipe reads the aligned raster into a fresh `side_stack`.
