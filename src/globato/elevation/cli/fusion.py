@@ -1,4 +1,9 @@
-"""Command-line interface for persisted elevation fusion states."""
+"""
+globato.elevation.cli.fusion
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Command-line interface for persisted elevation fusion states.
+"""
 
 import json
 from functools import wraps
