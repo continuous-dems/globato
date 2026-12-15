@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### ADDED
+- Port point_pixesl to fusion.pixels retaining functionality using the new fusion system.
 - Introduce a standalone elevation fusion subsystem (`globato.elevation.fusion`) as the foundation for consolidating elevation accumulation, storage, reduction and finalization functionality into a shared public API.
 - Add the `globato fusion` CLI for independent inspection, validation, manipulation and finalization of FusionStates.
 * Added the `fusion_consistency` collection-stage hook for observation-based quality control of SideStack FusionStates, using independent survey comparisons without generating interpolated reference DEMs.
