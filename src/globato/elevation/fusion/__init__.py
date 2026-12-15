@@ -47,12 +47,15 @@ from .validation import (
     validate_finalized_fusion,
     validate_fusion_state,
 )
+from .pixels import PreparedPoints, PointPixels
 
 __all__ = [
     "FusionGrid",
     "FusionState",
     "FinalizedFusion",
     "FusionStore",
+    "PreparedPoints",
+    "PointPixels",
     "finalize_fusion_state",
     "finalize_block",
     "merge_fusion_states",
