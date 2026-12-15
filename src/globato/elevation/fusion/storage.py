@@ -1,0 +1,158 @@
+"""
+globato.elevation.fusion.storage
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Windowed GeoTIFF storage for the existing FusionState v1 format.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+import os
+import tempfile
+
+import rasterio
+from rasterio.windows import Window
+from .grid import FusionGrid
+from .schema import FUSION_BAND_MAP, FUSION_STATE_DATATYPE, FUSION_STATE_VERSION
+from .state import FusionState
+from .validation import validate_fusion_state
+
+
+class FusionStore:
+    def __init__(self, dataset):
+        self.dataset = dataset
+        self.grid = FusionGrid.from_dataset(dataset)
+
+    @classmethod
+    def open(cls, path, mode="r", *, grid=None):
+        if mode not in ("r", "r+"):
+            raise ValueError("Expected r or r+ mode")
+        src = rasterio.open(path, mode)
+        try:
+            validate_fusion_state(src, grid=grid)
+            return cls(src)
+        except BaseException:
+            src.close()
+            raise
+
+    @classmethod
+    def create(
+        cls,
+        path,
+        grid,
+        *,
+        sparse=True,
+        compress="lzw",
+        block_size=256,
+        tags=None,
+        overwrite=False,
+    ):
+        path = Path(path)
+        if path.exists() and not overwrite:
+            raise FileExistsError(path)
+
+        if block_size <= 0 or block_size % 16:
+            raise ValueError("GeoTIFF block size must be a positive multiple of 16")
+
+        profile = grid.to_profile()
+        profile.update(
+            tiled=True,
+            blockxsize=block_size,
+            blockysize=block_size,
+            bigtiff="YES",
+            interleave="band",
+            sparse_ok=sparse,
+        )
+        if compress:
+            profile.update(compress=compress)
+            if compress.lower() in ("lzw", "deflate", "zstd"):
+                profile.update(predictor=3)
+
+        with rasterio.open(path, "w", **profile) as dst:
+            for name, index in FUSION_BAND_MAP.items():
+                dst.set_band_description(index, name)
+
+            dst.update_tags(**(tags or {}))
+            dst.update_tags(
+                GLOBATO_DATATYPE=FUSION_STATE_DATATYPE,
+                GLOBATO_FUSION_VERSION=str(FUSION_STATE_VERSION),
+            )
+
+            if not sparse:
+                for _, window in dst.block_windows(1):
+                    dst.write(
+                        FusionState.zeros((int(window.height), int(window.width))).data,
+                        window=window,
+                    )
+        return cls.open(path, "r+")
+
+    @property
+    def tags(self):
+        return self.dataset.tags()
+
+    def windows(self):
+        for _, window in self.dataset.block_windows(1):
+            yield window
+
+    def _window(self, window):
+        if window is None:
+            return Window(0, 0, self.grid.width, self.grid.height)
+
+        x, y, w, h = window.flatten()
+        if (
+            any(int(v) != v for v in (x, y, w, h))
+            or min(x, y) < 0
+            or min(w, h) <= 0
+            or x + w > self.grid.width
+            or y + h > self.grid.height
+        ):
+            raise ValueError("Window must contain whole cells within grid")
+
+        return window
+
+    def read(self, window=None):
+        return FusionState(self.dataset.read(window=self._window(window)))
+
+    def write(self, state, window=None):
+        window = self._window(window)
+        if state.shape != (int(window.height), int(window.width)):
+            raise ValueError("State shape must match write window")
+
+        self.dataset.write(state.data, window=window)
+
+    def update_tags(self, **tags):
+        if {"GLOBATO_DATATYPE", "GLOBATO_FUSION_VERSION"} & tags.keys():
+            raise ValueError("Schema tags are reserved")
+
+        self.dataset.update_tags(**tags)
+
+    def close(self):
+        self.dataset.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+@contextmanager
+def staged_output(path, *, overwrite=False):
+    """Publish only after the writer closes; stage on the destination filesystem."""
+    path = Path(path)
+    if path.exists() and not overwrite:
+        raise FileExistsError(path)
+
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.stem}-", suffix=".tif", dir=path.parent)
+    os.close(fd)
+    try:
+        yield Path(tmp)
+        if overwrite:
+            os.replace(tmp, path)
+        else:
+            # Atomic no-clobber publication on the same filesystem.
+            os.link(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)

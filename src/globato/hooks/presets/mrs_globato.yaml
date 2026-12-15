@@ -79,17 +79,11 @@ hooks:
       debug_artifact: fusion-consistency-debug
       debug_dir: "%name%_%batch_name%"
 
-  # - name: fusion_consistency
-  #   id: side-stack-consistency
-  #   args:
-  #     group_by: survey_id
-  #     hard: true
-  #     hard_threshold: 0.2
-  #     floor: 0.1
-  #     sigma: 4
-  #     min_residual: 5
-  #     source_artifact: side-stack
-  #     output_artifact: qc-side-stack
+  # - name: fusion-consistency-coastal
+  #   id: fusion-consistency-coastal-1
+  #   # args:
+  #   #   source_artifact: side-stack
+  #   #   output_artifact: qc-side-stack-1
 
   - name: stack_combine
     id: side-stack-combine
