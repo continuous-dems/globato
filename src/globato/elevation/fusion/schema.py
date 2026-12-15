@@ -1,5 +1,4 @@
 """
-
 globato.elevation.fusion.schema
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -13,7 +12,7 @@ from __future__ import annotations
 FUSION_STATE_VERSION = 1
 FUSION_STATE_DATATYPE = "FUSION_STATE"
 
-FUSION_BANDS = (
+FUSION_STATE_BANDS = (
     "z_weighted_sum",  # sum(z * w)
     "count",  # N
     "weight_sum",  # sum(w)
@@ -24,17 +23,19 @@ FUSION_BANDS = (
 )
 
 # One-based indices for rasterio
-FUSION_BAND_MAP = {name: index + 1 for index, name in enumerate(FUSION_BANDS)}
+FUSION_STATE_BAND_MAP = {
+    name: index + 1 for index, name in enumerate(FUSION_STATE_BANDS)
+}
 
 # Zero-based indices for numpy
-FUSION_BAND_INDEX = {name: index for index, name in enumerate(FUSION_BANDS)}
+FUSION_STATE_BAND_INDEX = {name: index for index, name in enumerate(FUSION_STATE_BANDS)}
 
 FUSION_DTYPE = "float64"
 FUSION_NODATA = None
 
 
 # Finalized MultiStack
-MULTISTACK_BANDS = (
+FINALIZED_FUSION_BANDS = (
     "z",
     "count",
     "weight",
@@ -45,7 +46,22 @@ MULTISTACK_BANDS = (
 )
 
 # One-based indices for rasterio
-MULTISTACK_BAND_MAP = {name: index + 1 for index, name in enumerate(MULTISTACK_BANDS)}
+FINALIZED_FUSION_BAND_MAP = {
+    name: index + 1 for index, name in enumerate(FINALIZED_FUSION_BANDS)
+}
 
 # Zero-based indices for numpy
-MULTISTACK_BAND_INDEX = {name: index for index, name in enumerate(MULTISTACK_BANDS)}
+FINALIZED_FUSION_BAND_INDEX = {
+    name: index for index, name in enumerate(FINALIZED_FUSION_BANDS)
+}
+
+# Canonical numerical type; retain the historical persisted tag.
+FINALIZED_FUSION_DATATYPE = "FINALIZED_FUSION"
+FINALIZED_FUSION_STORAGE_TAG = "MULTI_STACK"
+FINALIZED_FUSION_DTYPE = "float32"
+FUSION_BANDS = FUSION_STATE_BANDS
+FUSION_BAND_MAP = FUSION_STATE_BAND_MAP
+FUSION_BAND_INDEX = FUSION_STATE_BAND_INDEX
+MULTISTACK_BANDS = FINALIZED_FUSION_BANDS
+MULTISTACK_BAND_MAP = FINALIZED_FUSION_BAND_MAP
+MULTISTACK_BAND_INDEX = FINALIZED_FUSION_BAND_INDEX

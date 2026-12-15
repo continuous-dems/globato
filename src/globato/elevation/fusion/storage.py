@@ -15,9 +15,26 @@ import tempfile
 import rasterio
 from rasterio.windows import Window
 from .grid import FusionGrid
-from .schema import FUSION_BAND_MAP, FUSION_STATE_DATATYPE, FUSION_STATE_VERSION
+from .schema import FUSION_STATE_BAND_MAP, FUSION_STATE_DATATYPE, FUSION_STATE_VERSION
 from .state import FusionState
 from .validation import validate_fusion_state
+
+
+def checked_window(grid, window):
+    if window is None:
+        return Window(0, 0, grid.width, grid.height)
+
+    x, y, w, h = window.flatten()
+    if (
+        any(int(v) != v for v in (x, y, w, h))
+        or min(x, y) < 0
+        or min(w, h) <= 0
+        or x + w > grid.width
+        or y + h > grid.height
+    ):
+        raise ValueError("Window must contain whole cells within grid")
+
+    return window
 
 
 class FusionStore:
@@ -29,6 +46,7 @@ class FusionStore:
     def open(cls, path, mode="r", *, grid=None):
         if mode not in ("r", "r+"):
             raise ValueError("Expected r or r+ mode")
+
         src = rasterio.open(path, mode)
         try:
             validate_fusion_state(src, grid=grid)
@@ -71,7 +89,7 @@ class FusionStore:
                 profile.update(predictor=3)
 
         with rasterio.open(path, "w", **profile) as dst:
-            for name, index in FUSION_BAND_MAP.items():
+            for name, index in FUSION_STATE_BAND_MAP.items():
                 dst.set_band_description(index, name)
 
             dst.update_tags(**(tags or {}))
@@ -79,13 +97,13 @@ class FusionStore:
                 GLOBATO_DATATYPE=FUSION_STATE_DATATYPE,
                 GLOBATO_FUSION_VERSION=str(FUSION_STATE_VERSION),
             )
-
             if not sparse:
                 for _, window in dst.block_windows(1):
                     dst.write(
                         FusionState.zeros((int(window.height), int(window.width))).data,
                         window=window,
                     )
+
         return cls.open(path, "r+")
 
     @property
@@ -97,20 +115,7 @@ class FusionStore:
             yield window
 
     def _window(self, window):
-        if window is None:
-            return Window(0, 0, self.grid.width, self.grid.height)
-
-        x, y, w, h = window.flatten()
-        if (
-            any(int(v) != v for v in (x, y, w, h))
-            or min(x, y) < 0
-            or min(w, h) <= 0
-            or x + w > self.grid.width
-            or y + h > self.grid.height
-        ):
-            raise ValueError("Window must contain whole cells within grid")
-
-        return window
+        return checked_window(self.grid, window)
 
     def read(self, window=None):
         return FusionState(self.dataset.read(window=self._window(window)))
@@ -149,6 +154,7 @@ def staged_output(path, *, overwrite=False):
     os.close(fd)
     try:
         yield Path(tmp)
+
         if overwrite:
             os.replace(tmp, path)
         else:
