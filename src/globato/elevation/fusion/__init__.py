@@ -1,34 +1,52 @@
-"""Public elevation fusion API, independent of hook execution."""
+"""
+globato.elevation.fusion
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Public elevation fusion API, independent of hook execution.
+"""
 
 from .grid import FusionGrid
+from .operations import combine, compare, finalize, initialize, inspect, validate
+from .schema import (
+    FINALIZED_FUSION_BAND_INDEX,
+    FINALIZED_FUSION_BAND_MAP,
+    FINALIZED_FUSION_BANDS,
+    FINALIZED_FUSION_DATATYPE,
+    FINALIZED_FUSION_DTYPE,
+    FINALIZED_FUSION_STORAGE_TAG,
+    FUSION_BAND_INDEX,
+    FUSION_BAND_MAP,
+    FUSION_BANDS,
+    FUSION_DTYPE,
+    FUSION_NODATA,
+    FUSION_STATE_BAND_INDEX,
+    FUSION_STATE_BAND_MAP,
+    FUSION_STATE_BANDS,
+    FUSION_STATE_DATATYPE,
+    FUSION_STATE_VERSION,
+    MULTISTACK_BAND_INDEX,
+    MULTISTACK_BAND_MAP,
+    MULTISTACK_BANDS,
+)
 from .state import (
-    FusionState,
     FinalizedFusion,
-    finalize_fusion_state,
+    FusionState,
     finalize_block,
+    finalize_fusion_state,
     merge_fusion_states,
 )
 from .storage import FusionStore
 from .validation import (
-    fusion_state_schema_errors,
+    detect_fusion_datatype,
+    finalized_fusion_schema_errors,
+    finalized_numerical_errors,
     fusion_grid_errors,
-    validate_fusion_state,
+    fusion_schema_errors,
+    fusion_state_schema_errors,
     numerical_errors,
+    validate_finalized_fusion,
+    validate_fusion_state,
 )
-from .operations import combine, compare, finalize, initialize, inspect, validate
-from .schema import (
-    FUSION_BANDS,
-    FUSION_BAND_MAP,
-    FUSION_BAND_INDEX,
-    FUSION_DTYPE,
-    FUSION_NODATA,
-    FUSION_STATE_DATATYPE,
-    FUSION_STATE_VERSION,
-    MULTISTACK_BANDS,
-    MULTISTACK_BAND_MAP,
-    MULTISTACK_BAND_INDEX,
-)
-
 
 __all__ = [
     "FusionGrid",
@@ -38,23 +56,37 @@ __all__ = [
     "finalize_fusion_state",
     "finalize_block",
     "merge_fusion_states",
+    "detect_fusion_datatype",
+    "fusion_schema_errors",
     "fusion_state_schema_errors",
+    "finalized_fusion_schema_errors",
     "fusion_grid_errors",
     "validate_fusion_state",
+    "validate_finalized_fusion",
     "numerical_errors",
+    "finalized_numerical_errors",
     "combine",
     "compare",
     "finalize",
     "initialize",
     "inspect",
     "validate",
+    "FUSION_STATE_BANDS",
+    "FUSION_STATE_BAND_MAP",
+    "FUSION_STATE_BAND_INDEX",
+    "FUSION_STATE_DATATYPE",
+    "FUSION_STATE_VERSION",
+    "FINALIZED_FUSION_BANDS",
+    "FINALIZED_FUSION_BAND_MAP",
+    "FINALIZED_FUSION_BAND_INDEX",
+    "FINALIZED_FUSION_DATATYPE",
+    "FINALIZED_FUSION_STORAGE_TAG",
+    "FINALIZED_FUSION_DTYPE",
     "FUSION_BANDS",
     "FUSION_BAND_MAP",
     "FUSION_BAND_INDEX",
     "FUSION_DTYPE",
     "FUSION_NODATA",
-    "FUSION_STATE_DATATYPE",
-    "FUSION_STATE_VERSION",
     "MULTISTACK_BANDS",
     "MULTISTACK_BAND_MAP",
     "MULTISTACK_BAND_INDEX",

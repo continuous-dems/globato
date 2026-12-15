@@ -9,10 +9,6 @@ from rasterio.windows import Window
 
 from globato.elevation import fusion as f
 from globato.elevation.cli.fusion import fusion_group
-from globato.elevation.fusion import (
-    FusionState,
-    finalize_block,
-)
 
 
 @pytest.fixture
@@ -101,7 +97,7 @@ def test_operations_and_cli(tmp_path, grid):
             rtol=1e-6,
         )
         assert np.all(src.read(window=Window(0, 0, 1, 1)) == -9999)
-    run("validate", d, code=1)
+    run("validate", d, "--deep")
     empty = tmp_path / "empty.tif"
     run("init", "--like", a, "-o", empty)
     assert (
@@ -130,10 +126,10 @@ def test_incompatible(tmp_path, grid):
 
 def test_grid_from_region():
     spatial = pytest.importorskip("fetchez.spatial")
-    region = spatial.Region.from_list([-118, -117.75, 33, 33.25])
-    inc = spatial.parse_increments("1s", crs="EPSG:4326")
+    region = spatial.Region.from_list([-118, -117.75, 33, 33.25], srs="EPSG:4326")
+    inc = spatial.parse_increment("1s", crs="EPSG:4326")
     w, h, gt = region.geo_transform(x_inc=inc, y_inc=inc, node="grid")
-    grid = f.FusionGrid.from_region(region, "1s", crs="EPSG:4326")
+    grid = f.FusionGrid.from_region(region, "1s")
     assert grid.shape == (h, w)
     assert grid.transform == Affine.from_gdal(*gt)
 
@@ -166,54 +162,222 @@ def test_failed_publication_preserves_existing(tmp_path):
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_finalize_block():
-    state = FusionState.zeros((2, 2))
-
-    state["count"][0, 0] = 2
-    state["weight_sum"][0, 0] = 4
-    state["z_weighted_sum"][0, 0] = 40
-    state["z2_weighted_sum"][0, 0] = 416
-    state["weighted_uncertainty_sq"][0, 0] = 4
-    state["x_weighted_sum"][0, 0] = 8
-    state["y_weighted_sum"][0, 0] = 12
-
-    original = state.data.copy()
-
-    result = finalize_block(state)
-
-    assert result.shape == (7, 2, 2)
-    assert result.dtype == np.float32
-
-    np.testing.assert_allclose(
-        result[:, 0, 0],
-        [
-            10,  # elevation
-            2,  # count
-            2,  # mean weight
-            0.5,  # uncertainty
-            2,  # stddev
-            2,  # x
-            3,  # y
-        ],
+def test_finalized_contract(tmp_path, grid):
+    path, output = tmp_path / "state.tif", tmp_path / "final.tif"
+    with f.FusionStore.create(path, grid) as store:
+        state = f.FusionState.zeros(grid.shape)
+        state.data[:, 0, 0] = observation(-100, 2, 3).data[:, 0, 0]
+        state.data[:, 0, 1] = observation(-200, 1, 4).reweight(0).data[:, 0, 0]
+        store.write(state)
+        original = state.data.copy()
+        expected = state.finalize().to_array()
+        np.testing.assert_array_equal(f.finalize_block(state), expected)
+        np.testing.assert_array_equal(f.finalize_block(state.data), expected)
+        np.testing.assert_array_equal(state.to_multistack(), expected)
+        np.testing.assert_array_equal(state.data, original)
+        np.testing.assert_array_equal(
+            f.FusionState.from_dataset(store.dataset).data, original
+        )
+        assert not store.dataset.closed
+    f.finalize(path, output)
+    with rasterio.open(output) as src:
+        assert f.detect_fusion_datatype(src) == f.FINALIZED_FUSION_DATATYPE
+        assert f.fusion_schema_errors(src) == []
+        final = f.FinalizedFusion.from_dataset(src)
+        assert not src.closed
+        assert final.valid.sum() == 1
+        assert final.weight[0, 0] == 2
+        assert final.weight_sum[0, 0] == 2
+        assert np.isnan(final.count[0, 1])
+        np.testing.assert_array_equal(final.to_array(), expected)
+        np.testing.assert_array_equal(final.copy().to_array(), expected)
+        np.testing.assert_array_equal(src.read(), expected)
+        with pytest.raises(ValueError):
+            f.FusionState.from_dataset(src)
+        assert not src.closed
+    with rasterio.open(path) as src:
+        with pytest.raises(ValueError):
+            f.FinalizedFusion.from_dataset(src)
+        assert not src.closed
+    f.validate([path, output], deep=True)
+    stats = f.inspect(output, stats=True)["statistics"]
+    assert stats["occupied_cells"] is None
+    assert stats["valid_cells"] == 1
+    assert stats["observation_count"] == 1
+    assert f.inspect(path, stats=True)["statistics"]["observation_count"] == 2
+    result = CliRunner().invoke(
+        fusion_group, ["info", str(output), "--stats", "--json"]
     )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["schema_errors"] == []
+    with pytest.raises(ValueError):
+        f.combine([output], tmp_path / "bad.tif")
 
-    assert np.all(result[:, 1, 1] == -9999)
 
-    # Finalization must not modify the input.
-    np.testing.assert_array_equal(state.data, original)
+def test_batch_order_and_cleanup(tmp_path, grid, monkeypatch):
+    from contextlib import contextmanager
+
+    paths = []
+    # Cancellation-sensitive order: (1e16 + 1) + (-1e16) + 1 == 1.
+    for i, z in enumerate([1e16, 1, -1e16, 1]):
+        path = tmp_path / f"s{i}.tif"
+        paths.append(path)
+        with f.FusionStore.create(path, grid) as store:
+            store.write(observation(z, 1, 1), Window(0, 0, 1, 1))
+    original_open = f.FusionStore.open
+    active = peak = 0
+
+    @contextmanager
+    def counted(path, mode="r", **kwargs):
+        nonlocal active, peak
+        with original_open(path, mode, **kwargs) as store:
+            if mode == "r":
+                active += 1
+                peak = max(peak, active)
+            try:
+                yield store
+            finally:
+                if mode == "r":
+                    active -= 1
+
+    # Instrument only reader opens; create() requires a real writable store.
+    def opened(path, mode="r", **kwargs):
+        if mode == "r":
+            return counted(path, mode, **kwargs)
+        return original_open(path, mode, **kwargs)
+
+    monkeypatch.setattr(f.FusionStore, "open", opened)
+    outputs = []
+    for n in (1, 2, 4):
+        peak = 0
+        output = tmp_path / f"out{n}.tif"
+        f.combine(paths, output, max_open=n)
+        assert active == 0 and peak <= n
+        outputs.append(output)
+    for output in outputs:
+        with rasterio.open(output) as src:
+            assert src.read(1)[0, 0] == 1
+    assert f.compare(outputs[0], outputs[1])["equal"]
+    assert f.compare(outputs[0], outputs[2])["equal"]
+    # Failure in a late batch must not replace an existing output.
+    bad = tmp_path / "incompatible.tif"
+    f.initialize(bad, f.FusionGrid(1, 1, grid.transform, grid.crs))
+    before = outputs[0].read_bytes()
+    with pytest.raises(ValueError, match="dimensions"):
+        f.combine([*paths, bad], outputs[0], max_open=1, overwrite=True)
+    assert active == 0
+    assert outputs[0].read_bytes() == before
+    assert not list(tmp_path.glob(".out1-*"))
 
 
-def test_finalize_block_interfaces():
-    state = FusionState.zeros((2, 2))
+def test_reduced_descriptor_limit(tmp_path, grid):
+    import os
+    import subprocess
+    import sys
 
-    expected = finalize_block(state, ndv=-999)
+    pytest.importorskip("resource")
+    paths = []
+    for i in range(45):
+        path = tmp_path / f"{i}.tif"
+        paths.append(str(path))
+        f.initialize(path, grid)
+    output = tmp_path / "combined.tif"
+    code = """
+import resource, sys
+from globato.elevation import fusion as f
+_, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (32, hard))
+f.combine(sys.argv[2:], sys.argv[1])
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(output), *paths],
+        env=dict(os.environ),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    f.validate([output], deep=True)
 
+
+@pytest.mark.parametrize(
+    "crs",
+    ["EPSG:4326", "EPSG:26910", "EPSG:4979", "EPSG:6349", "EPSG:26910+5703", None],
+)
+def test_crs_storage_roundtrip(tmp_path, crs):
+    grid = f.FusionGrid(8, 6, Affine(2, 0, 500000, 0, -3, 4000000), crs)
+    path = tmp_path / "state.tif"
+    f.initialize(path, grid)
+    assert f.FusionGrid.from_dataset(path) == grid
+    assert f.FusionGrid.from_profile(grid.to_profile()) == grid
+
+
+@pytest.mark.parametrize(
+    "crs",
+    ["EPSG:4326", "EPSG:26910", "EPSG:4979", "EPSG:6349", "EPSG:26910+5703", None],
+)
+def test_region_crs_roundtrip(crs):
+    spatial = pytest.importorskip("fetchez.spatial")
+    from rasterio.crs import CRS
+
+    # Exactly representable increments avoid incidental rounding differences.
+    bounds = (
+        [500000, 500016, 4000000, 4000018]
+        if crs and CRS.from_user_input(crs).is_projected
+        else [-118, -117, 33, 34]
+    )
+    region = spatial.Region.from_list(bounds, srs=crs)
+    grid = f.FusionGrid.from_region(region, 0.125, 0.25)
+    assert grid.crs == (CRS.from_user_input(crs) if crs else None)
+    restored = grid.region
+    assert (CRS.from_user_input(restored.srs) if restored.srs else None) == grid.crs
+    assert f.FusionGrid.from_region(restored, *grid.resolution) == grid
+
+
+def test_finalized_schema_and_deep_validation(tmp_path, grid):
+    path = tmp_path / "legacy.tif"
+    profile = grid.to_profile()
+    profile.update(dtype="float32", nodata=-9999)
+    state = observation(-100, 2, 3, shape=grid.shape)
+    with rasterio.open(path, "w", **profile) as dst:
+        dst.update_tags(GLOBATO_DATATYPE="MULTI_STACK")  # legacy, no version tag
+        for i, name in enumerate(f.FINALIZED_FUSION_BANDS, 1):
+            dst.set_band_description(i, name)
+        dst.write(f.finalize_block(state))
+    f.validate([path], deep=True)
+    with rasterio.open(path, "r+") as dst:
+        dst.write(np.full(grid.shape, -1, dtype=np.float32), 4)
+    with pytest.raises(ValueError, match="negative uncertainty"):
+        f.validate([path], deep=True)
+    with rasterio.open(path, "r+") as dst:
+        dst.set_band_description(1, "wrong")
+    assert f.inspect(path)["schema_errors"]
+    with pytest.raises(ValueError, match="band schema"):
+        f.validate([path])
+
+
+def test_finalized_mapping_and_precision():
+    final = observation(-123.456789, 2, 3).finalize()
+    reconstructed = f.FinalizedFusion.from_mapping(
+        final.to_mapping(), valid=final.valid
+    )
     np.testing.assert_array_equal(
-        finalize_block(state.data, ndv=-999),
-        expected,
+        reconstructed.to_array(dtype="float64"), final.to_array(dtype="float64")
     )
+    assert final.to_array(dtype="float64").dtype == np.float64
+    assert final.to_array().dtype == np.float32
+    assert f.FINALIZED_FUSION_BANDS is f.MULTISTACK_BANDS
+    assert f.FUSION_STATE_BANDS is f.FUSION_BANDS
+    with pytest.raises(ValueError):
+        final.to_array(dtype="int32")
+    with pytest.raises(ValueError):
+        f.FinalizedFusion.from_mapping(final.to_mapping(), valid=np.ones((2, 2), bool))
 
-    np.testing.assert_array_equal(
-        state.to_multistack(ndv=-999),
-        expected,
-    )
+
+def test_combine_duplicate_hardlink(tmp_path, grid):
+    import os
+
+    path, alias = tmp_path / "a.tif", tmp_path / "alias.tif"
+    f.initialize(path, grid)
+    os.link(path, alias)
+    with pytest.raises(ValueError, match="Duplicate"):
+        f.combine([path, alias], tmp_path / "out.tif")

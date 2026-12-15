@@ -7,16 +7,24 @@ Bounded-memory operations on persisted FusionStates.
 
 from contextlib import ExitStack
 from pathlib import Path
+from numbers import Integral
+import os
 
 import numpy as np
 import rasterio
 from rasterio.enums import ColorInterp
 
 from .grid import FusionGrid
-from .schema import FUSION_BANDS, MULTISTACK_BANDS, FUSION_STATE_VERSION
+from .schema import FUSION_STATE_BANDS, FINALIZED_FUSION_BANDS, FUSION_STATE_VERSION
 from .storage import FusionStore, staged_output
-from .validation import fusion_state_schema_errors, numerical_errors
-from .state import finalize_block
+from .state import FusionState, FinalizedFusion, finalize_block
+from .validation import (
+    fusion_schema_errors,
+    numerical_errors,
+    detect_fusion_datatype,
+    finalized_numerical_errors,
+)
+from .schema import FUSION_STATE_DATATYPE, FINALIZED_FUSION_STORAGE_TAG
 
 
 def _distinct_output(output, inputs):
@@ -36,39 +44,81 @@ def initialize(path, grid, *, sparse=True, overwrite=False):
     return Path(path)
 
 
-def combine(inputs, output, *, overwrite=False):
-    """Add selected states in input order; caller establishes disjoint membership."""
+def _input_budget(max_open):
+    if max_open is not None:
+        if (
+            not isinstance(max_open, Integral)
+            or isinstance(max_open, bool)
+            or max_open < 1
+        ):
+            raise ValueError("max_open must be a positive integer")
+
+    # Cap active handles, not total inputs. Reserve room for GDAL sidecars,
+    # output, other process activity and multiple descriptors per dataset.
+    budget = 32
+    try:
+        import resource
+
+        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft != resource.RLIM_INFINITY:
+            try:
+                used = len(os.listdir("/proc/self/fd"))
+            except OSError:
+                used = 16
+            budget = max(1, min(budget, (soft - used - 8) // 3))
+
+    except (ImportError, OSError, ValueError):
+        pass
+
+    return min(budget, max_open) if max_open is not None else budget
+
+
+def combine(inputs, output, *, overwrite=False, max_open=None):
+    """Add disjoint inputs in order using a bounded FIFO batch of readers."""
     paths = [Path(p).resolve() for p in inputs]
     if not paths:
         raise ValueError("At least one input is required")
 
-    for i, path in enumerate(paths):
-        if any(path.samefile(other) for other in paths[:i]):
+    seen = set()
+    for path in paths:
+        info = path.stat()
+        key = (info.st_dev, info.st_ino)
+        if key in seen:
             raise ValueError("Duplicate input artifact")
 
+        seen.add(key)
     _distinct_output(output, paths)
-    with ExitStack() as stack:
-        first = stack.enter_context(FusionStore.open(paths[0]))
-        sources = [first] + [
-            stack.enter_context(FusionStore.open(p, grid=first.grid)) for p in paths[1:]
-        ]
-        with staged_output(output, overwrite=overwrite) as tmp:
-            with FusionStore.create(
-                tmp,
-                first.grid,
-                overwrite=True,
-                tags={
-                    "GLOBATO_STACK_STRATEGY": "mean",
-                    "GLOBATO_FUSION_ROLE": "combined",
-                },
-            ) as dst:
-                for window in dst.windows():
-                    state = sources[0].read(window)
-                    for src in sources[1:]:
-                        state.data += src.read(window).data
+    budget = _input_budget(max_open)
+    with FusionStore.open(paths[0]) as first:
+        grid = first.grid
 
-                    if np.any(state.data):
-                        dst.write(state, window)
+    with staged_output(output, overwrite=overwrite) as tmp:
+        with FusionStore.create(
+            tmp,
+            grid,
+            overwrite=True,
+            tags={"GLOBATO_STACK_STRATEGY": "mean", "GLOBATO_FUSION_ROLE": "combined"},
+        ) as dst:
+            for offset in range(0, len(paths), budget):
+                with ExitStack() as stack:
+                    sources = [
+                        stack.enter_context(FusionStore.open(p, grid=grid))
+                        for p in paths[offset : offset + budget]
+                    ]
+                    for window in dst.windows():
+                        if offset == 0:
+                            state = sources[0].read(window)
+                            remaining = sources[1:]
+                        else:
+                            state = dst.read(window)
+                            remaining = sources
+
+                        for src in remaining:
+                            state.data += src.read(window).data
+
+                        # Always write later batches, including cancellations to zero.
+                        if offset or np.any(state.data):
+                            dst.write(state, window)
     return Path(output)
 
 
@@ -84,13 +134,13 @@ def finalize(source, output, *, ndv=-9999, overwrite=False):
             driver="GTiff",
             dtype="float32",
             nodata=ndv,
-            count=len(MULTISTACK_BANDS),
+            count=len(FINALIZED_FUSION_BANDS),
             compress="lzw",
             predictor=2,
         )
         with rasterio.open(tmp, "w", **profile) as dst:
             dst.colorinterp = [ColorInterp.undefined] * dst.count
-            for i, name in enumerate(MULTISTACK_BANDS, 1):
+            for i, name in enumerate(FINALIZED_FUSION_BANDS, 1):
                 dst.set_band_description(i, name)
 
             for window in src.windows():
@@ -100,13 +150,6 @@ def finalize(source, output, *, ndv=-9999, overwrite=False):
                     window=window,
                 )
 
-            # for window in src.windows():
-            #     stats = src.read(window).finalize()
-            #     out = np.full((len(MULTISTACK_BANDS), *stats.z.shape), ndv, dtype=np.float32)
-            #     for i, name in enumerate(MULTISTACK_BANDS):
-            #         values = getattr(stats, "mean_weight" if name == "weight" else name)
-            #         out[i, stats.valid] = values[stats.valid]
-            #     dst.write(out, window=window)
             # Preserve descriptive and reduction metadata, not cache receipts.
             tags = {
                 k: v
@@ -115,16 +158,18 @@ def finalize(source, output, *, ndv=-9999, overwrite=False):
             }
             dst.update_tags(**tags)
             dst.update_tags(
-                GLOBATO_DATATYPE="MULTI_STACK",
+                GLOBATO_DATATYPE=FINALIZED_FUSION_STORAGE_TAG,
                 GLOBATO_FUSION_VERSION=str(FUSION_STATE_VERSION),
             )
+
     return Path(output)
 
 
 def inspect(path, *, stats=False):
-    """Metadata-only inspection by default, including finalized MultiStacks."""
+    """Inspect either numerical representation, using bounded windows for stats."""
     with rasterio.open(path) as src:
         grid = FusionGrid.from_dataset(src)
+        datatype = detect_fusion_datatype(src)
         result = dict(
             path=str(path),
             grid=grid.to_dict(),
@@ -134,29 +179,38 @@ def inspect(path, *, stats=False):
             dtypes=list(src.dtypes),
             nodata=src.nodata,
             tags=src.tags(),
+            schema_errors=fusion_schema_errors(src),
+            datatype=datatype or "unknown",
+            storage_datatype=src.tags().get("GLOBATO_DATATYPE"),
         )
-        result["schema_errors"] = fusion_state_schema_errors(src)
-        result["datatype"] = src.tags().get("GLOBATO_DATATYPE", "unknown")
+        if stats:
+            if result["schema_errors"]:
+                raise ValueError("; ".join(result["schema_errors"]))
 
-    if stats:
-        with FusionStore.open(path) as store:
             occupied = valid = 0
             count = 0.0
             zmin, zmax = np.inf, -np.inf
-            for window in store.windows():
-                state = store.read(window)
-                final = state.finalize()
-                occupied += int(np.count_nonzero(state.observation_mask()))
+            accumulated = datatype == FUSION_STATE_DATATYPE
+            for _, window in src.block_windows(1):
+                if accumulated:
+                    state = FusionState.from_dataset(src, window)
+                    final = state.finalize()
+                    occupied += int(np.count_nonzero(state.observation_mask()))
+                    count += float(np.sum(state["count"]))
+                else:
+                    final = FinalizedFusion.from_dataset(src, window)
+                    count += float(np.sum(final.count[final.valid]))
+
                 valid += int(np.count_nonzero(final.valid))
-                count += float(np.sum(state["count"]))
                 z = final.z[final.valid & np.isfinite(final.z)]
                 if z.size:
                     zmin, zmax = min(zmin, float(z.min())), max(zmax, float(z.max()))
 
             result["statistics"] = dict(
-                occupied_cells=occupied,
+                occupied_cells=occupied if accumulated else None,
                 valid_cells=valid,
                 observation_count=count,
+                observation_count_scope="all" if accumulated else "valid_cells",
                 z_min=zmin if np.isfinite(zmin) else None,
                 z_max=zmax if np.isfinite(zmax) else None,
             )
@@ -170,11 +224,24 @@ def validate(paths, *, deep=False):
 
     grid = None
     for path in paths:
-        with FusionStore.open(path, grid=grid) as src:
-            grid = src.grid
+        with rasterio.open(path) as src:
+            errors = fusion_schema_errors(src)
+            actual = FusionGrid.from_dataset(src)
+            if grid is not None:
+                errors.extend(grid.compatibility_errors(actual))
+
+            if errors:
+                raise ValueError(f"{path}: " + "; ".join(errors))
+
+            grid = actual
             if deep:
-                for window in src.windows():
-                    errors = numerical_errors(src.read(window))
+                for _, window in src.block_windows(1):
+                    if detect_fusion_datatype(src) == FUSION_STATE_DATATYPE:
+                        errors = numerical_errors(FusionState.from_dataset(src, window))
+                    else:
+                        final = FinalizedFusion.from_dataset(src, window)
+                        errors = finalized_numerical_errors(final)
+
                     if errors:
                         raise ValueError(f"{path}, {window}: " + "; ".join(errors))
 
@@ -184,7 +251,7 @@ def compare(left, right, *, rtol=0.0, atol=0.0):
     if not all(np.isfinite(v) and v >= 0 for v in (rtol, atol)):
         raise ValueError("Tolerances must be finite and nonnegative")
 
-    n = len(FUSION_BANDS)
+    n = len(FUSION_STATE_BANDS)
     maxima = np.zeros(n)
     squared = np.zeros(n)
     mismatches = np.zeros(n, dtype=np.int64)
@@ -195,6 +262,7 @@ def compare(left, right, *, rtol=0.0, atol=0.0):
             finite = np.isfinite(x.data) & np.isfinite(y.data)
             with np.errstate(invalid="ignore", over="ignore"):
                 diff = np.where(finite, x.data - y.data, np.inf)
+
             maxima = np.maximum(maxima, np.max(np.abs(diff), axis=(1, 2)))
             squared += np.sum(np.square(diff), axis=(1, 2))
             mismatches += np.count_nonzero(
@@ -220,6 +288,6 @@ def compare(left, right, *, rtol=0.0, atol=0.0):
                 rmse=number(np.sqrt(squared[i] / cells)),
                 mismatches=int(mismatches[i]),
             )
-            for i, name in enumerate(FUSION_BANDS)
+            for i, name in enumerate(FUSION_STATE_BANDS)
         },
     )

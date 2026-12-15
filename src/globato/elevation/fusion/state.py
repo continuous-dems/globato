@@ -8,9 +8,12 @@ Window-local sufficient statistics; operations return new states.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from os import PathLike
+
+import rasterio
 import numpy as np
 
-from .schema import FUSION_BANDS, FUSION_BAND_INDEX, MULTISTACK_BANDS
+from .schema import FUSION_STATE_BANDS, FUSION_STATE_BAND_INDEX, FINALIZED_FUSION_BANDS
 
 
 @dataclass(slots=True)
@@ -19,26 +22,35 @@ class FusionState:
 
     def __post_init__(self):
         self.data = np.asarray(self.data, dtype=np.float64)
-        if self.data.ndim != 3 or self.data.shape[0] != len(FUSION_BANDS):
+        if self.data.ndim != 3 or self.data.shape[0] != len(FUSION_STATE_BANDS):
             raise ValueError("Invalid FusionState shape")
 
     @classmethod
     def zeros(cls, shape):
-        return cls(np.zeros((len(FUSION_BANDS), *shape), dtype=np.float64))
+        return cls(np.zeros((len(FUSION_STATE_BANDS), *shape), dtype=np.float64))
 
     @classmethod
     def from_mapping(cls, state):
-        return cls(np.stack([state[name] for name in FUSION_BANDS]))
+        return cls(np.stack([state[name] for name in FUSION_STATE_BANDS]))
 
     @classmethod
     def from_dataset(cls, dataset, window=None):
         from .storage import FusionStore
+        from .validation import validate_fusion_state
 
-        with FusionStore.open(dataset) as store:
-            return store.read(window)
+        if isinstance(dataset, (str, PathLike)):
+            with FusionStore.open(dataset) as store:
+                return store.read(window)
+
+        validate_fusion_state(dataset)
+        from .grid import FusionGrid
+        from .storage import checked_window
+
+        window = checked_window(FusionGrid.from_dataset(dataset), window)
+        return cls(dataset.read(window=window))
 
     def __getitem__(self, name):
-        return self.data[FUSION_BAND_INDEX[name]]
+        return self.data[FUSION_STATE_BAND_INDEX[name]]
 
     @property
     def shape(self):
@@ -46,7 +58,7 @@ class FusionState:
 
     def to_mapping(self):
         """Return named views, not copies."""
-        return {name: self[name] for name in FUSION_BANDS}
+        return {name: self[name] for name in FUSION_STATE_BANDS}
 
     def to_multistack(self, ndv=-9999.0):
         """Return the finalized MultiStack representation."""
@@ -81,9 +93,9 @@ class FusionState:
             raise ValueError("Weight factors must be finite and nonnegative")
 
         result = self.copy()
-        for name in FUSION_BANDS:
+        for name in FUSION_STATE_BANDS:
             if name != "count":
-                result.data[FUSION_BAND_INDEX[name]] *= (
+                result.data[FUSION_STATE_BAND_INDEX[name]] *= (
                     np.square(factor) if name == "weighted_uncertainty_sq" else factor
                 )
         return result
@@ -126,22 +138,7 @@ def finalize_block(
     if not isinstance(state, FusionState):
         state = FusionState(state)
 
-    final = state.finalize()
-
-    out = np.full(
-        (len(MULTISTACK_BANDS), *state.shape),
-        ndv,
-        dtype=np.float32,
-    )
-
-    for i, name in enumerate(MULTISTACK_BANDS):
-        values = getattr(
-            final,
-            "mean_weight" if name == "weight" else name,
-        )
-        out[i, final.valid] = values[final.valid]
-
-    return out
+    return state.finalize().to_array(dtype="float32", nodata=ndv)
 
 
 def merge_fusion_states(*states):
@@ -155,6 +152,7 @@ def merge_fusion_states(*states):
             state = FusionState.from_mapping(state)
 
         result = state.copy() if result is None else result.add(state)
+
     if result is None:
         raise ValueError("At least one shaped FusionState is required")
 
@@ -168,6 +166,11 @@ class FinalizedFusion:
     ``uncertainty`` is the propagated uncertainty of the weighted mean from
     input point uncertainties. ``stddev`` describes observed elevation spread
     within the cell. They remain distinct on purpose.
+
+    Only values where ``valid`` is true are part of the finalized contract.
+    In-memory finalization retains original counts and weight sums; a raster
+    read cannot recover those for invalid cells and reconstructs weight_sum
+    from the stored count and mean weight (subject to storage precision).
     """
 
     z: np.ndarray
@@ -179,6 +182,105 @@ class FinalizedFusion:
     uncertainty: np.ndarray
     stddev: np.ndarray
     valid: np.ndarray
+
+    def __post_init__(self):
+        valid = np.asarray(self.valid, dtype=bool)
+        if valid.ndim != 2:
+            raise ValueError("FinalizedFusion validity must be two-dimensional")
+
+        object.__setattr__(self, "valid", valid)
+        for name in (
+            "z",
+            "x",
+            "y",
+            "count",
+            "weight_sum",
+            "mean_weight",
+            "uncertainty",
+            "stddev",
+        ):
+            array = np.asarray(getattr(self, name), dtype=np.float64)
+            if array.shape != valid.shape:
+                raise ValueError(
+                    "FinalizedFusion arrays and validity must share a 2D shape"
+                )
+
+            object.__setattr__(self, name, array)
+
+    @property
+    def shape(self):
+        return self.z.shape
+
+    @property
+    def weight(self):
+        return self.mean_weight
+
+    def __getitem__(self, name):
+        if name not in FINALIZED_FUSION_BANDS:
+            raise KeyError(name)
+        return getattr(self, name)
+
+    def to_mapping(self):
+        return {name: self[name] for name in FINALIZED_FUSION_BANDS}
+
+    def valid_mask(self):
+        return self.valid
+
+    def copy(self):
+        return FinalizedFusion(
+            **{name: value.copy() for name, value in vars(self).items()}
+        )
+
+    @classmethod
+    def from_mapping(cls, values, *, valid):
+        arrays = {
+            name: np.asarray(values[name], dtype=np.float64)
+            for name in FINALIZED_FUSION_BANDS
+        }
+        valid = np.asarray(valid, dtype=bool)
+        if valid.ndim != 2 or any(a.shape != valid.shape for a in arrays.values()):
+            raise ValueError(
+                "FinalizedFusion arrays and validity must share a 2D shape"
+            )
+
+        # Unavailable values are not equivalent to zero-weight observations.
+        arrays = {name: np.where(valid, a, np.nan) for name, a in arrays.items()}
+        mean_weight = arrays.pop("weight")
+        return cls(
+            **arrays,
+            mean_weight=mean_weight,
+            weight_sum=arrays["count"] * mean_weight,
+            valid=valid,
+        )
+
+    @classmethod
+    def from_dataset(cls, dataset, window=None):
+        from .validation import validate_finalized_fusion
+        from .storage import checked_window
+        from .grid import FusionGrid
+
+        if isinstance(dataset, (str, PathLike)):
+            with rasterio.open(dataset) as src:
+                return cls.from_dataset(src, window=window)
+
+        validate_finalized_fusion(dataset)
+        window = checked_window(FusionGrid.from_dataset(dataset), window)
+        data = dataset.read(window=window)
+        # Published stacks assign NoData to all bands at invalid cells.
+        # The elevation mask is authoritative for cell coverage.
+        valid = dataset.read_masks(1, window=window) != 0
+        return cls.from_mapping(dict(zip(FINALIZED_FUSION_BANDS, data)), valid=valid)
+
+    def to_array(self, *, dtype="float32", nodata=-9999.0):
+        dtype = np.dtype(dtype)
+        if dtype not in (np.dtype("float32"), np.dtype("float64")):
+            raise ValueError("Finalized fusion requires float32 or float64")
+
+        out = np.full((len(FINALIZED_FUSION_BANDS), *self.shape), nodata, dtype=dtype)
+        for i, name in enumerate(FINALIZED_FUSION_BANDS):
+            out[i, self.valid] = self[name][self.valid]
+
+        return out
 
 
 def finalize_fusion_state(state) -> FinalizedFusion:

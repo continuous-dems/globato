@@ -16,7 +16,7 @@ from rasterio import Affine
 from rasterio.crs import CRS
 from rasterio.transform import array_bounds
 
-from .schema import FUSION_BANDS, FUSION_DTYPE, FUSION_NODATA
+from .schema import FUSION_STATE_BANDS, FUSION_DTYPE, FUSION_NODATA
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,28 +31,46 @@ class FusionGrid:
             not isinstance(n, Integral) or n <= 0 for n in (self.width, self.height)
         ):
             raise ValueError("Grid dimensions must be positive integers")
+
         if not isinstance(self.transform, Affine):
             raise TypeError("Expected an Affine transform")
+
         if (
             not all(isfinite(v) for v in self.transform)
             or self.transform.determinant == 0
         ):
             raise ValueError("Invalid grid transform")
+
         if self.crs is not None:
             object.__setattr__(self, "crs", CRS.from_user_input(self.crs))
 
     @classmethod
-    def from_region(cls, region, x_inc, y_inc=None, crs=None):
-        from fetchez.spatial import Region, parse_increments
+    def from_region(cls, region, x_inc, y_inc=None):
+        from fetchez.spatial import Region, parse_increment
 
         if not isinstance(region, Region):
-            region = Region.from_list(region)
+            raise TypeError("Expected a Region with its own spatial reference")
 
+        crs = region.srs
+        crs = CRS.from_user_input(crs) if crs else None
         if not region.valid_p():
             raise ValueError("Region is invalid")
 
-        x = float(parse_increments(x_inc, crs=crs))
-        y = x if y_inc is None else float(parse_increments(y_inc, crs=crs))
+        if crs is None:
+            # Without a reference, increments must already be in coordinate units.
+            x = float(x_inc)
+            y = x if y_inc is None else float(y_inc)
+        else:
+            x = parse_increment(x_inc, crs=crs.to_wkt(), axis="x")
+            y = (
+                x
+                if y_inc is None
+                else parse_increment(y_inc, crs=crs.to_wkt(), axis="y")
+            )
+
+        if x is None or y is None:
+            raise ValueError("Invalid grid increment")
+
         if not all(isfinite(v) and v > 0 for v in (x, y)):
             raise ValueError("Increments must be finite and positive")
 
@@ -98,8 +116,18 @@ class FusionGrid:
     def region(self):
         from fetchez.spatial import Region
 
-        west, south, east, north = self.bounds
-        return Region.from_list([west, east, south, north])
+        if (
+            self.transform.b != 0
+            or self.transform.d != 0
+            or self.transform.a <= 0
+            or self.transform.e >= 0
+        ):
+            raise ValueError("Region conversion requires a north-up, unrotated grid")
+
+        return Region.from_geo_transform(
+            (self.transform.to_gdal(), self.width, self.height),
+            srs=self.crs.to_wkt() if self.crs else None,
+        )
 
     def to_profile(self):
         return dict(
@@ -108,7 +136,7 @@ class FusionGrid:
             nodata=FUSION_NODATA,
             width=self.width,
             height=self.height,
-            count=len(FUSION_BANDS),
+            count=len(FUSION_STATE_BANDS),
             crs=self.crs,
             transform=self.transform,
         )

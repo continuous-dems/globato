@@ -12,6 +12,8 @@ from pathlib import Path
 import click
 from rasterio.errors import RasterioError
 
+from fetchez.cli.utils import FetchezMainGroup, FetchezMainCommand
+
 from globato.elevation import fusion
 
 
@@ -30,12 +32,22 @@ def command_errors(func):
     return wrapped
 
 
-@click.group(name="fusion")
+FUSION_COMMANDS = [
+    "combine",
+    "compare",
+    "finalize",
+    "info",
+    "init",
+    "validate",
+]
+
+
+@click.group(name="fusion", cls=FetchezMainGroup, fetchez_commands=FUSION_COMMANDS)
 def fusion_group():
     """Inspect and manipulate elevation fusion states."""
 
 
-@fusion_group.command("info")
+@fusion_group.command("info", cls=FetchezMainCommand)
 @click.argument("path", type=INPUT)
 @click.option("--stats", is_flag=True, help="Scan observations and elevations.")
 @click.option("--json", "as_json", is_flag=True)
@@ -63,17 +75,17 @@ def info_fusion(path, stats, as_json):
                 click.echo(f"{key}: {info[key]}")
 
 
-@fusion_group.command("validate")
+@fusion_group.command("validate", cls=FetchezMainCommand)
 @click.argument("paths", nargs=-1, required=True, type=INPUT)
 @click.option("--deep", is_flag=True)
 @command_errors
 def validate_cmd(paths, deep):
     """Validate states and require exact grid compatibility."""
     fusion.validate(paths, deep=deep)
-    click.echo(f"Valid: {len(paths)} FusionState(s)")
+    click.echo(f"Valid: {len(paths)} fusion artifact(s)")
 
 
-@fusion_group.command("init")
+@fusion_group.command("init", cls=FetchezMainCommand)
 @click.option("--like", type=INPUT, help="Use an existing raster's grid.")
 @click.option("-R", "--region", help="West/east/south/north bounds.")
 @click.option("--res", help="Grid increment, e.g. 1s.")
@@ -88,31 +100,44 @@ def init_cmd(like, region, res, y_res, crs, output, sparse, overwrite):
     if like:
         if any(v is not None for v in (region, res, y_res, crs)):
             raise ValueError("--like cannot be combined with region, resolution or CRS")
+
         if output.resolve() == like.resolve() or (
             output.exists() and output.samefile(like)
         ):
             raise ValueError("Output must differ from template")
+
         grid = fusion.FusionGrid.from_dataset(like)
     else:
         if region is None or res is None:
             raise ValueError("Specify --like or both --region and --res")
-        grid = fusion.FusionGrid.from_region(
-            [float(v) for v in region.split("/")], res, y_res, crs or "EPSG:4326"
+
+        from fetchez.spatial import Region
+
+        bounds = Region.from_list(
+            [float(v) for v in region.split("/")], srs=crs or "EPSG:4326"
         )
+        grid = fusion.FusionGrid.from_region(bounds, res, y_res)
+
     click.echo(fusion.initialize(output, grid, sparse=sparse, overwrite=overwrite))
 
 
-@fusion_group.command("combine")
+@fusion_group.command("combine", cls=FetchezMainCommand)
 @click.argument("inputs", nargs=-1, required=True, type=INPUT)
 @click.option("-o", "--output", required=True, type=OUTPUT)
 @click.option("--overwrite", is_flag=True)
+@click.option(
+    "--max-open",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Upper bound on active input datasets (automatic by default).",
+)
 @command_errors
-def combine_cmd(inputs, output, overwrite):
+def combine_cmd(inputs, output, overwrite, max_open):
     """Add compatible states. Inputs must represent disjoint observations."""
-    click.echo(fusion.combine(inputs, output, overwrite=overwrite))
+    click.echo(fusion.combine(inputs, output, overwrite=overwrite, max_open=max_open))
 
 
-@fusion_group.command("finalize")
+@fusion_group.command("finalize", cls=FetchezMainCommand)
 @click.argument("source", type=INPUT)
 @click.option("-o", "--output", required=True, type=OUTPUT)
 @click.option("--ndv", type=float, default=-9999)
@@ -123,7 +148,7 @@ def finalize_cmd(source, output, ndv, overwrite):
     click.echo(fusion.finalize(source, output, ndv=ndv, overwrite=overwrite))
 
 
-@fusion_group.command("compare")
+@fusion_group.command("compare", cls=FetchezMainCommand)
 @click.argument("left", type=INPUT)
 @click.argument("right", type=INPUT)
 @click.option("--rtol", type=float, default=0.0)
