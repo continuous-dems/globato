@@ -137,9 +137,8 @@ def test_real_partition(real_channel):
         e._outlet_side_estuary_mask(detection=d, **kw)
     original = kw["channel"].copy()
     mask = e._outlet_side_estuary_mask(samples=samples, detection=d, **kw)
-    rr, cc = map(
-        np.asarray, rowcol(kw["transform"], samples.x.to_numpy(), samples.y.to_numpy())
-    )
+    rr, cc = rowcol(kw["transform"], samples.x.to_numpy(), samples.y.to_numpy())
+    rr, cc = np.asarray(rr, dtype=int), np.asarray(cc, dtype=int)
     delta = samples.progress_downstream_m.to_numpy() - d["progress_downstream_m"]
     margin = 3 * np.hypot(kw["pixel_size_x_m"], kw["pixel_size_y_m"])
     up, down = delta < -margin, delta > margin
