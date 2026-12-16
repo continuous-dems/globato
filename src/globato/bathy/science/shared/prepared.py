@@ -29,7 +29,7 @@ from globato.bathy.science.shared.spatial import aoi_contains
 
 PREPARED_EXECUTION_VERSION = "1"
 NHD_NETWORK_PREPARATION_VERSION = "3"
-RIVER_DOMAIN_PREPARATION_VERSION = "3"
+RIVER_DOMAIN_PREPARATION_VERSION = "4"
 
 # Earlier prepared requests copied these settings from the acquisition workflow.
 _LEGACY_ACQUISITION_KEYS = {
