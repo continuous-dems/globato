@@ -50,7 +50,7 @@ class ScientificAlgorithmIdentity:
 
 RIVER_CANONICAL_DOMAIN = ScientificAlgorithmIdentity("river.canonical_domain", "17")
 RIVER_SCIENTIFIC_PRODUCTS = ScientificAlgorithmIdentity(
-    "river.scientific_products", "63-coastal-local-widening"
+    "river.scientific_products", "64-cross-channel-taper-3"
 )
 
 

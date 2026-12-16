@@ -246,7 +246,8 @@ def _channel_shape_surface(
     )
     lf = np.clip(lateral_fraction.astype(np.float32), 0.0, 1.0)
     taper = (lf * lf * (np.float32(3.0) - np.float32(2.0) * lf)).astype(np.float32)
-    shaped = bed + relief * taper
+    lf3 = lf**3
+    shaped = bed + relief * (lf3 * lf3 * (np.float32(3.0) - np.float32(2.0) * lf3))
     out = np.full(corridor.shape, np.float32(-9999.0), dtype=np.float32)
     take = corridor & np.isfinite(shaped)
     out[take] = shaped[take].astype(np.float32)
