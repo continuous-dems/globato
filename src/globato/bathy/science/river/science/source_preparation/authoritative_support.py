@@ -259,11 +259,9 @@ def materialize_prepared_authoritative_measurements(
                 )
 
         dst = np.where(valid, dst, float(WORKFLOW_NODATA)).astype(np.float32)
-        with rasterio.open(
-            authoritative_out_path,
-            "w",
-            **dict(profile, count=2 if weights is not None else 1),
-        ) as ds:
+        authoritative_profile = profile.copy()
+        authoritative_profile.update(count=2 if weights is not None else 1)
+        with rasterio.open(authoritative_out_path, "w", **authoritative_profile) as ds:
             ds.write(dst, 1)
             if weights is not None:
                 ds.write(np.where(valid, weights, WORKFLOW_NODATA), 2)
@@ -319,9 +317,9 @@ def materialize_prepared_authoritative_measurements(
             solve_ok &= read_water_domain(connected_water_mask, template_ds)
         solve_ok &= np.isfinite(bed_values).all(axis=0)
         bed_values[:, ~solve_ok] = WORKFLOW_NODATA
-        with rasterio.open(
-            bed_output, "w", **dict(profile, count=len(bed_values))
-        ) as ds:
+        bed_profile = profile.copy()
+        bed_profile.update(count=len(bed_values))
+        with rasterio.open(bed_output, "w", **bed_profile) as ds:
             ds.write(bed_values)
             if weight_band is not None:
                 ds.set_band_description(2, "model_weight")
