@@ -263,3 +263,9 @@ class PointPixels:
         ).reshape(prepared.shape)
 
         return out, prepared.window
+
+    def dump(self, points, *, source_weight=1.0, source_uncertainty=0.0, weight="mean"):
+        """Yield representative points for this chunk only (lossy)."""
+        state, _ = self.accumulate(points, source_weight, source_uncertainty)
+        if state is not None:
+            yield from state.finalize().dump(weight=weight)
