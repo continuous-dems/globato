@@ -40,6 +40,8 @@ FUSION_COMMANDS = [
     "init",
     "validate",
     "dump",
+    "accumulate",
+    "reduce",
 ]
 
 
@@ -202,13 +204,10 @@ def dump_cmd(
     from tempfile import TemporaryDirectory
     import numpy as np
     import rasterio
-    from rasterio.windows import Window
-    from globato.elevation.fusion.pixels import PointPixels
     from globato.elevation.fusion.storage import staged_output
 
     if source != "-" and not Path(source).is_file():
         raise ValueError(f"Input does not exist: {source}")
-
     if output is not None:
         for path in (source if source != "-" else None, like):
             if path is not None and (
@@ -216,46 +215,18 @@ def dump_cmd(
                 or (output.exists() and output.samefile(path))
             ):
                 raise ValueError("Output must differ from inputs")
-
     if input_format == "fusion" and (
         source == "-" or any(v is not None for v in (like, region, res, crs))
     ):
         raise ValueError("Fusion raster input requires a path and no grid options")
-
     if like and any(v is not None for v in (region, res, crs)):
         raise ValueError("--like cannot be combined with region, resolution or CRS")
-
     if (
         not like
         and any(v is not None for v in (region, res, crs))
         and not (region and res)
     ):
         raise ValueError("Specify both --region and --res")
-
-    def text_chunks(stream):
-        names = list(input_format)
-        rows = []
-        for line_no, line in enumerate(stream, 1):
-            line = line.split("#", 1)[0].strip()
-            if not line:
-                continue
-
-            try:
-                row = tuple(float(v) for v in line.split())
-                if len(row) != len(names):
-                    raise ValueError("wrong column count")
-
-            except ValueError as exc:
-                raise ValueError(
-                    f"Invalid {input_format} record on line {line_no}: {exc}"
-                ) from exc
-
-            rows.append(row)
-            if len(rows) == chunk_size:
-                yield np.array(rows, dtype=[(n, "f8") for n in names])
-                rows = []
-        if rows:
-            yield np.array(rows, dtype=[(n, "f8") for n in names])
 
     def raster_chunks(dataset):
         datatype = fusion.detect_fusion_datatype(dataset)
@@ -265,30 +236,26 @@ def dump_cmd(
             fusion.validate_finalized_fusion(dataset)
         else:
             raise ValueError("Expected a FusionState or FinalizedFusion raster")
-
         for _, window in dataset.block_windows(1):
             if datatype == fusion.FUSION_STATE_DATATYPE:
                 final = fusion.FusionState.from_dataset(dataset, window).finalize()
             else:
                 final = fusion.FinalizedFusion.from_dataset(dataset, window)
-
             yield from final.dump(weight=weight)
 
     def records(stack):
         if input_format == "fusion":
             yield from raster_chunks(stack.enter_context(rasterio.open(source)))
             return
-
         stream = (
             click.get_text_stream("stdin")
             if source == "-"
             else stack.enter_context(open(source, encoding="utf-8"))
         )
-        chunks = text_chunks(stream)
+        chunks = text_chunks(stream, input_format, chunk_size)
         if not like and not region:
             yield from chunks
             return
-
         if like:
             grid = fusion.FusionGrid.from_dataset(like)
         else:
@@ -298,20 +265,12 @@ def dump_cmd(
                 [float(v) for v in region.split("/")], srs=crs or "EPSG:4326"
             )
             grid = fusion.FusionGrid.from_region(bounds, res)
-
-        reducer = PointPixels(grid)
         temp = stack.enter_context(TemporaryDirectory())
-        with fusion.FusionStore.create(Path(temp) / "working.tif", grid) as store:
+        with fusion.FusionAccumulator(grid, Path(temp) / "working.tif") as accumulator:
             for points in chunks:
-                state, win = reducer.accumulate(points)
-                if state is not None:
-                    window = Window(*win)
-                    current = store.read(window)
-                    current.data += state.data
-                    store.write(current, window)
-
-            for window in store.windows():
-                yield from store.read(window).finalize().dump(weight=weight)
+                accumulator.add_points(points)
+            for window in accumulator.store.windows():
+                yield from accumulator.store.read(window).finalize().dump(weight=weight)
 
     with ExitStack() as stack:
         if output is None:
@@ -319,7 +278,6 @@ def dump_cmd(
         else:
             tmp = stack.enter_context(staged_output(output, overwrite=overwrite))
             stream = stack.enter_context(open(tmp, "w", encoding="utf-8"))
-
         for points in records(stack):
             fields = points.dtype.names or ()
             data = np.column_stack(
@@ -331,6 +289,125 @@ def dump_cmd(
                 ]
             )
             np.savetxt(stream, data, fmt="%.17g")
+
+
+def text_chunks(stream, input_format, chunk_size):
+    import numpy as np
+
+    names = list(input_format)
+    rows = []
+    for line_no, line in enumerate(stream, 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        try:
+            row = tuple(float(v) for v in line.split())
+            if len(row) != len(names):
+                raise ValueError("wrong column count")
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid {input_format} record on line {line_no}: {exc}"
+            ) from exc
+        rows.append(row)
+        if len(rows) == chunk_size:
+            yield np.array(rows, dtype=[(n, "f8") for n in names])
+            rows = []
+    if rows:
+        yield np.array(rows, dtype=[(n, "f8") for n in names])
+
+
+@fusion_group.command("accumulate", cls=FetchezMainCommand)
+@click.argument("source", type=click.Path(dir_okay=False, allow_dash=True))
+@click.option(
+    "--format",
+    "input_format",
+    type=click.Choice(["xyz", "xyzw", "xyzwu"]),
+    default="xyz",
+)
+@click.option("--like", type=INPUT)
+@click.option("-R", "--region")
+@click.option("-E", "--res")
+@click.option("--crs")
+@click.option("--chunk-size", type=click.IntRange(min=1), default=100000)
+@click.option("--source-weight", type=float, default=1.0)
+@click.option("--source-uncertainty", type=float, default=0.0)
+@click.option("-o", "--output", required=True, type=OUTPUT)
+@click.option("--overwrite", is_flag=True)
+@command_errors
+def accumulate_cmd(
+    source,
+    input_format,
+    like,
+    region,
+    res,
+    crs,
+    chunk_size,
+    source_weight,
+    source_uncertainty,
+    output,
+    overwrite,
+):
+    """Persist all observations as additive sufficient statistics (no reprojection)."""
+    from contextlib import ExitStack
+    from globato.elevation.fusion.operations import _distinct_output
+
+    inputs = [p for p in (source if source != "-" else None, like) if p is not None]
+    _distinct_output(output, inputs)
+    if like:
+        if any(v is not None for v in (region, res, crs)):
+            raise ValueError("--like cannot be combined with region, resolution or CRS")
+        grid = fusion.FusionGrid.from_dataset(like)
+    else:
+        if not region or not res:
+            raise ValueError("Specify --like or both --region and --res")
+        from fetchez.spatial import Region
+
+        bounds = Region.from_list(
+            [float(v) for v in region.split("/")], srs=crs or "EPSG:4326"
+        )
+        grid = fusion.FusionGrid.from_region(bounds, res)
+    with ExitStack() as stack:
+        stream = (
+            click.get_text_stream("stdin")
+            if source == "-"
+            else stack.enter_context(open(source, encoding="utf-8"))
+        )
+        result = fusion.accumulate(
+            text_chunks(stream, input_format, chunk_size),
+            output,
+            grid,
+            overwrite=overwrite,
+            source_weight=source_weight,
+            source_uncertainty=source_uncertainty,
+        )
+    click.echo(result)
+
+
+@fusion_group.command("reduce", cls=FetchezMainCommand)
+@click.argument("inputs", nargs=-1, required=True, type=INPUT)
+@click.option(
+    "--strategy",
+    type=click.Choice(sorted(fusion.VALID_STRATEGIES)),
+    default="mixed",
+    show_default=True,
+)
+@click.option("--weight-threshold", default="1", show_default=True)
+@click.option("--max-open", type=click.IntRange(min=1))
+@click.option("-o", "--output", required=True, type=OUTPUT)
+@click.option("--overwrite", is_flag=True)
+@command_errors
+def reduce_cmd(inputs, strategy, weight_threshold, max_open, output, overwrite):
+    """Reduce whole FusionState contributions in supplied order."""
+    click.echo(
+        fusion.reduce(
+            inputs,
+            output,
+            strategy=strategy,
+            weight_threshold=weight_threshold,
+            max_open=max_open,
+            overwrite=overwrite,
+        )
+    )
 
 
 if __name__ == "__main__":

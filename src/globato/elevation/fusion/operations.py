@@ -25,6 +25,7 @@ from .validation import (
     finalized_numerical_errors,
 )
 from .schema import FUSION_STATE_DATATYPE, FINALIZED_FUSION_STORAGE_TAG
+from .accumulator import FusionAccumulator
 
 
 def _distinct_output(output, inputs):
@@ -40,7 +41,6 @@ def initialize(path, grid, *, sparse=True, overwrite=False):
     with staged_output(path, overwrite=overwrite) as tmp:
         with FusionStore.create(tmp, grid, sparse=sparse, overwrite=True):
             pass
-
     return Path(path)
 
 
@@ -52,7 +52,6 @@ def _input_budget(max_open):
             or max_open < 1
         ):
             raise ValueError("max_open must be a positive integer")
-
     # Cap active handles, not total inputs. Reserve room for GDAL sidecars,
     # output, other process activity and multiple descriptors per dataset.
     budget = 32
@@ -65,16 +64,16 @@ def _input_budget(max_open):
                 used = len(os.listdir("/proc/self/fd"))
             except OSError:
                 used = 16
-            budget = max(1, min(budget, (soft - used - 8) // 3))
 
+            budget = max(1, min(budget, (soft - used - 8) // 3))
     except (ImportError, OSError, ValueError):
         pass
 
     return min(budget, max_open) if max_open is not None else budget
 
 
-def combine(inputs, output, *, overwrite=False, max_open=None):
-    """Add disjoint inputs in order using a bounded FIFO batch of readers."""
+def _ordered_inputs(inputs, output, max_open):
+    """Resolve disjoint file references and determine a common reader budget."""
     paths = [Path(p).resolve() for p in inputs]
     if not paths:
         raise ValueError("At least one input is required")
@@ -87,11 +86,18 @@ def combine(inputs, output, *, overwrite=False, max_open=None):
             raise ValueError("Duplicate input artifact")
 
         seen.add(key)
+
     _distinct_output(output, paths)
     budget = _input_budget(max_open)
     with FusionStore.open(paths[0]) as first:
         grid = first.grid
 
+    return paths, grid, budget
+
+
+def combine(inputs, output, *, overwrite=False, max_open=None):
+    """Add disjoint inputs in order using a bounded FIFO batch of readers."""
+    paths, grid, budget = _ordered_inputs(inputs, output, max_open)
     with staged_output(output, overwrite=overwrite) as tmp:
         with FusionStore.create(
             tmp,
@@ -122,7 +128,72 @@ def combine(inputs, output, *, overwrite=False, max_open=None):
     return Path(output)
 
 
-def finalize(source, output, *, ndv=-9999, overwrite=False):
+def accumulate(
+    chunks, output, grid, *, overwrite=False, source_weight=1.0, source_uncertainty=0.0
+):
+    """Persist additive observations from a stream of structured point chunks."""
+    with staged_output(output, overwrite=overwrite) as tmp:
+        with FusionAccumulator(grid, tmp, overwrite=True) as accumulator:
+            for points in chunks:
+                accumulator.add_points(
+                    points,
+                    source_weight=source_weight,
+                    source_uncertainty=source_uncertainty,
+                )
+
+    return Path(output)
+
+
+def reduce(
+    inputs,
+    output,
+    *,
+    strategy="mixed",
+    weight_threshold="1",
+    overwrite=False,
+    max_open=None,
+):
+    """Reduce ordered whole artifacts. Each input is one contribution."""
+    paths, grid, budget = _ordered_inputs(inputs, output, max_open)
+    with staged_output(output, overwrite=overwrite) as tmp:
+        with FusionAccumulator(
+            grid,
+            tmp,
+            strategy=strategy,
+            weight_threshold=weight_threshold,
+            overwrite=True,
+        ) as accumulator:
+            for offset in range(0, len(paths), budget):
+                with ExitStack() as stack:
+                    sources = [
+                        stack.enter_context(FusionStore.open(p, grid=grid))
+                        for p in paths[offset : offset + budget]
+                    ]
+
+                    for window in accumulator.store.windows():
+                        current = accumulator.store.read(window)
+                        changed = False
+                        for src in sources:
+                            result = accumulator.reduce_state(
+                                current.data, src.read(window).data
+                            )
+                            changed |= bool(np.any(result.accepted))
+
+                        if changed:
+                            accumulator.store.write(current, window)
+    return Path(output)
+
+
+def finalize(
+    source,
+    output,
+    *,
+    ndv=-9999,
+    overwrite=False,
+    preserve_tags=False,
+    statistics=False,
+    tags=None,
+):
     """Write the existing seven-band float32 MultiStack representation."""
     _distinct_output(output, [source])
     with (
@@ -151,17 +222,43 @@ def finalize(source, output, *, ndv=-9999, overwrite=False):
                 )
 
             # Preserve descriptive and reduction metadata, not cache receipts.
-            tags = {
+            output_tags = {
                 k: v
                 for k, v in src.tags.items()
-                if not k.startswith(("GLOBATO_SIDESTACK", "GLOBATO_QC", "STATISTICS_"))
+                if preserve_tags
+                or not k.startswith(("GLOBATO_SIDESTACK", "GLOBATO_QC", "STATISTICS_"))
             }
-            dst.update_tags(**tags)
+            output_tags.update(tags or {})
+            dst.update_tags(**output_tags)
             dst.update_tags(
                 GLOBATO_DATATYPE=FINALIZED_FUSION_STORAGE_TAG,
                 GLOBATO_FUSION_VERSION=str(FUSION_STATE_VERSION),
             )
-
+        if statistics:
+            with rasterio.open(tmp, "r+") as dst:
+                all_stats = dst.stats(approx=False)
+                for index, stats in enumerate(all_stats, 1):
+                    band_tags = {
+                        k: v
+                        for k, v in dst.tags().items()
+                        if k
+                        in (
+                            "GLOBATO_DATATYPE",
+                            "GLOBATO_FUSION_VERSION",
+                            "GLOBATO_STACK_STRATEGY",
+                            "GLOBATO_WEIGHT_TIERS",
+                            "VERSION",
+                        )
+                    }
+                    dst.update_tags(
+                        bidx=index,
+                        STATISTICS_MINIMUM=str(stats.min),
+                        STATISTICS_MAXIMUM=str(stats.max),
+                        STATISTICS_MEAN=str(stats.mean),
+                        STATISTICS_STDDEV=str(stats.std),
+                        DESCRIPTION=FINALIZED_FUSION_BANDS[index - 1],
+                        **band_tags,
+                    )
     return Path(output)
 
 
@@ -250,7 +347,6 @@ def compare(left, right, *, rtol=0.0, atol=0.0):
     """Compare all seven statistics, plus observed and valid coverage."""
     if not all(np.isfinite(v) and v >= 0 for v in (rtol, atol)):
         raise ValueError("Tolerances must be finite and nonnegative")
-
     n = len(FUSION_STATE_BANDS)
     maxima = np.zeros(n)
     squared = np.zeros(n)
