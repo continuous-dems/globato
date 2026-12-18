@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### ADDED
+- Introduced FusionAccumulator and FusionReduction.
+- Migrated MultiStackAccumulator to the shared engine.
+- Migrated side-stack accumulation and storage.
+- Add fusion accumulate and fusion reduce commands to fusion cli.
 - Add `dump` methods to pixels and state to dump fusion states as xyz points.
 - Point `points2pixels` and `pixels2points` hooks to new elevation/fusion subsystem.
 - Port point_pixesl to fusion.pixels retaining functionality using the new fusion system.

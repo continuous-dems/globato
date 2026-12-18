@@ -1,12 +1,24 @@
 """
-globato.elevation.fusion
-~~~~~~~~~~~~~~~~~~~~~~~~
+-globato.elevation.fusion
+-~~~~~~~~~~~~~~~~~~~~~~~~
 
 Public elevation fusion API, independent of hook execution.
 """
 
 from .grid import FusionGrid
-from .operations import combine, compare, finalize, initialize, inspect, validate
+from .operations import (
+    accumulate,
+    combine,
+    compare,
+    finalize,
+    initialize,
+    inspect,
+    reduce,
+    validate,
+)
+from .accumulator import FusionAccumulator
+from .reduction import FusionReduction, StackUpdate, VALID_STRATEGIES
+from .pixels import PointPixels, PreparedPoints
 from .schema import (
     FINALIZED_FUSION_BAND_INDEX,
     FINALIZED_FUSION_BAND_MAP,
@@ -47,15 +59,20 @@ from .validation import (
     validate_finalized_fusion,
     validate_fusion_state,
 )
-from .pixels import PreparedPoints, PointPixels
 
 __all__ = [
     "FusionGrid",
+    "FusionAccumulator",
+    "FusionReduction",
+    "StackUpdate",
+    "VALID_STRATEGIES",
+    "PointPixels",
+    "PreparedPoints",
+    "accumulate",
+    "reduce",
     "FusionState",
     "FinalizedFusion",
     "FusionStore",
-    "PreparedPoints",
-    "PointPixels",
     "finalize_fusion_state",
     "finalize_block",
     "merge_fusion_states",
