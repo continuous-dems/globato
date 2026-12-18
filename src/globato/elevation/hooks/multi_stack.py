@@ -1,0 +1,437 @@
+"""
+globato.elevation.hooks.multi_stack
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Fetchez MultiStack orchestration and legacy accumulator compatibility.
+"""
+
+from __future__ import annotations
+import json
+import logging
+import os
+import tempfile
+import threading
+import numpy as np
+import rasterio
+from fetchez.hooks import FetchHook
+from fetchez.spatial import Region, parse_increment_pair
+from fetchez.utils import BOLD, CYAN, colorize, format_dataset_id, str2bool
+from globato import __version__
+from globato.elevation.fusion import (
+    FusionGrid,
+    FusionState,
+    FUSION_BANDS,
+    FUSION_BAND_MAP as FUSION_BAND_MAP,
+    FUSION_STATE_VERSION as FUSION_STATE_VERSION,
+    MULTISTACK_BANDS as MULTISTACK_BANDS,
+    MULTISTACK_BAND_MAP as MULTISTACK_BAND_MAP,
+    finalize_fusion_state as finalize_fusion_state,
+)
+from globato.elevation.fusion.accumulator import FusionAccumulator
+from globato.elevation.fusion.reduction import (
+    StackUpdate as StackUpdate,
+    VALID_STRATEGIES as VALID_STRATEGIES,
+)
+
+logger = logging.getLogger(__name__)
+INIT_LOCK = threading.Lock()
+
+
+class MultiStackAccumulator(FusionAccumulator):
+    """Compatibility facade retaining the legacy constructor and output API."""
+
+    STATE_TAG = "GLOBATO_DATATYPE"
+    STATE_TYPE = "FUSION_STATE"
+
+    def __init__(
+        self,
+        region,
+        x_inc,
+        y_inc,
+        output_fn,
+        *,
+        strategy="mean",
+        weight_threshold="1",
+        crs="EPSG:4326",
+        compress_state=True,
+        verbose=False,
+        state_fn=None,
+        resume=True,
+        sparse_state=False,
+    ):
+        self.region = Region.from_list(region)
+        self.x_inc = abs(float(x_inc))
+        self.y_inc = abs(float(y_inc))
+        self.output_fn = output_fn
+        self.crs = crs
+        self.verbose = verbose
+        self.compress_state = str2bool(compress_state)
+        self.resume = bool(resume)
+        self.sparse_state = bool(sparse_state)
+        self.xcount, self.ycount, self.dst_gt = self.region.geo_transform(
+            x_inc=self.x_inc, y_inc=self.y_inc, node="grid"
+        )
+        self.transform = rasterio.transform.from_origin(
+            self.dst_gt[0], self.dst_gt[3], self.dst_gt[1], abs(self.dst_gt[5])
+        )
+        grid = FusionGrid(self.xcount, self.ycount, self.transform, crs)
+        self._persistent_state = state_fn is not None
+        if state_fn is None:
+            os.makedirs("tmp", exist_ok=True)
+            fd, state_fn = tempfile.mkstemp(
+                prefix=os.path.splitext(os.path.basename(output_fn))[0] + "_",
+                suffix=".fusion.tif",
+                dir="tmp",
+            )
+            os.close(fd)
+            os.unlink(state_fn)
+
+        os.makedirs(os.path.dirname(os.path.abspath(state_fn)), exist_ok=True)
+        super().__init__(
+            grid,
+            state_fn,
+            strategy=strategy,
+            weight_threshold=weight_threshold,
+            resume=self.resume,
+            sparse=self.sparse_state,
+            compress="lzw" if self.compress_state else None,
+            overwrite=not self.resume,
+            tags={"GLOBATO_VERSION": __version__},
+        )
+
+    @staticmethod
+    def _state_from_array(data):
+        return FusionState(data).to_mapping()
+
+    def finalize(self, ndv=-9999, *, statistics=True):
+        self.close()
+        from globato.elevation.fusion.operations import finalize
+
+        finalize(
+            self.state_fn,
+            self.output_fn,
+            ndv=ndv,
+            overwrite=True,
+            preserve_tags=True,
+            statistics=statistics,
+            tags={"VERSION": __version__},
+        )
+
+        return self.output_fn
+
+
+class MultiStackHook(FetchHook):
+    """Accumulate point or FusionState streams into a MultiStack.
+
+    ``strategy`` describes source-to-source stacking policy. ``mode`` is
+    accepted as a temporary compatibility alias but should not be used in new
+    recipes.
+    """
+
+    name = "multi_stack"
+    meta_stage = "stream"
+    meta_category = "stream-sink"
+    meta_desc = "Reduce elevation sources into a persistent Globato FusionState."
+    meta_aliases = ["multi-stack"]
+
+    def __init__(
+        self,
+        res="1s",
+        output="multi_stack_output.tif",
+        *,
+        strategy=None,
+        mode=None,
+        weight_threshold="1",
+        crs=None,
+        drop_classes=None,
+        state=None,
+        resume=True,
+        compress_state=True,
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+
+        # Backward-compatible migration path. New recipes should say strategy.
+        if strategy is None:
+            strategy = mode or "mean"
+        elif mode is not None and mode.lower() != strategy.lower():
+            raise ValueError(
+                f"Conflicting MultiStack strategy={strategy!r} and mode={mode!r}"
+            )
+
+        self.res = res
+        self.output = output
+        self.strategy = strategy.lower()
+        self.weight_threshold = weight_threshold
+        self.crs = crs
+        self.drop_classes = (
+            [int(x) for x in str(drop_classes).split("/")] if drop_classes else []
+        )
+        self.state = state
+        self.resume = str2bool(resume)
+        self.compress_state = str2bool(compress_state)
+        self._accumulator = None
+
+    def create_accumulator(
+        self,
+        region,
+        *,
+        output,
+        state=None,
+        resume=False,
+        sparse_state=False,
+        compress_state=None,
+    ):
+        """Create an independent native state without changing this hook's lifecycle.
+
+        ``compress_state`` overrides the hook's setting for this state only.
+        """
+
+        x_inc, y_inc = parse_increment_pair(self.res)
+        logger.info(
+            "Initializing MultiStack: %s @ %s,%s (%s)",
+            self.output,
+            x_inc,
+            y_inc,
+            self.strategy,
+        )
+
+        return MultiStackAccumulator(
+            region=region,
+            x_inc=x_inc,
+            y_inc=y_inc,
+            output_fn=output,
+            strategy=self.strategy,
+            weight_threshold=self.weight_threshold,
+            crs=self.crs,
+            compress_state=(
+                self.compress_state if compress_state is None else compress_state
+            ),
+            state_fn=state,
+            resume=resume,
+            sparse_state=sparse_state,
+        )
+
+    def _init_accumulator(self, region):
+        with INIT_LOCK:
+            if self._accumulator is None:
+                self._accumulator = self.create_accumulator(
+                    region, output=self.output, state=self.state, resume=self.resume
+                )
+
+    @staticmethod
+    def _dataset_id(entry, module_weight=1.0):
+        """Identify an input, optionally scoped to a named processing branch.
+
+        Separate class-selection branches can read the same physical file at
+        the same weight, and a filter can change what a file contributes
+        (``contribution_id``). Keep their registrations independent while
+        preserving the historical identifiers for plain entries.
+        """
+        checksum = entry.get("checksum")
+        if checksum:
+            dataset_id = f"{checksum}|w={module_weight}"
+        else:
+            url = entry.get("url", "")
+            dst_fn = entry.get("dst_fn")
+            if url and not url.startswith("file://"):
+                dataset_id = f"{url}|w={module_weight}"
+            elif dst_fn and os.path.exists(dst_fn):
+                size = os.path.getsize(dst_fn)
+                dataset_id = f"{os.path.basename(dst_fn)}|{size}B|w={module_weight}"
+            else:
+                dataset_id = os.path.basename(dst_fn or url or "unknown_dataset")
+
+        partition = entry.get("stack_partition")
+        if partition is not None:
+            dataset_id += "|partition=" + json.dumps(str(partition), ensure_ascii=True)
+
+        # Hooks that change what an entry contributes record it with fetchez's
+        # entry.set_contribution_id; entries without one keep their historical id.
+        contribution = entry.get("contribution_id")
+        if contribution:
+            dataset_id += "|contribution=" + json.dumps(
+                contribution, sort_keys=True, separators=(",", ":"), default=str
+            )
+        return dataset_id
+
+    @staticmethod
+    def _is_fusion_state_chunk(chunk):
+        return (
+            isinstance(chunk, tuple)
+            and len(chunk) >= 3
+            and isinstance(chunk[2], np.ndarray)
+            and chunk[2].ndim == 3
+            and chunk[2].shape[0] == len(FUSION_BANDS)
+        )
+
+    def run(self, entries):
+        if not self._accumulator:
+            region = next(
+                (mod.region for mod, _ in entries if getattr(mod, "region", None)),
+                None,
+            )
+            if not region:
+                return entries
+
+            region_str = region.format("fn")
+            base, ext = os.path.splitext(self.output)
+            if region_str not in base:
+                self.output = f"{base}_{region_str}{ext}"
+            self._init_accumulator(region)
+
+        for mod, entry in entries:
+            dataset_id = self._dataset_id(
+                entry,
+                module_weight=getattr(mod, "weight", 1.0),
+            )
+            # dataset_id = self._dataset_id(entry)
+
+            if self._accumulator and self._accumulator.is_registered(dataset_id):
+                logger.debug(
+                    "Dataset %r already inside stack. Skipping.",
+                    dataset_id,
+                )
+
+                entry.pop("stream", None)
+                entry.pop("raster_stream", None)
+
+            elif self.has_stream(entry):
+                entry["stream"] = self._intercept(
+                    entry.get("stream"),
+                    dataset_id,
+                )
+
+            entry.setdefault("artifacts", {})[self.name] = self.output
+            if self._accumulator:
+                entry["artifacts"]["fusion-state"] = self._accumulator.state_fn
+
+        return entries
+
+    def _intercept(self, stream, dataset_id):
+        """Feed point or FusionState chunks into the accumulator and pass through."""
+
+        count = 0
+        z_min = float("inf")
+        z_max = float("-inf")
+        w_min = float("inf")
+        w_max = float("-inf")
+        u_min = float("inf")
+        u_max = float("-inf")
+
+        dataset_str = format_dataset_id(dataset_id)
+        logger.debug("Streaming data from: %s", dataset_str)
+
+        for chunk in stream:
+            chunk_to_stack = chunk
+
+            if self._is_fusion_state_chunk(chunk):
+                data = chunk[2]
+                final = FusionState(data).finalize()
+                valid = final.valid
+
+                if np.any(valid):
+                    count += int(np.sum(final.count[valid]))
+                    z_min = min(z_min, float(np.nanmin(final.z[valid])))
+                    z_max = max(z_max, float(np.nanmax(final.z[valid])))
+                    w_min = min(w_min, float(np.nanmin(final.mean_weight[valid])))
+                    w_max = max(w_max, float(np.nanmax(final.mean_weight[valid])))
+                    u_min = min(u_min, float(np.nanmin(final.uncertainty[valid])))
+                    u_max = max(u_max, float(np.nanmax(final.uncertainty[valid])))
+
+                if self._accumulator:
+                    self._accumulator.update_raster_state(chunk, dataset_id)
+
+            elif (
+                isinstance(chunk, np.ndarray)
+                and chunk.dtype.names
+                and "z" in chunk.dtype.names
+            ):
+                if self.drop_classes and "classification" in chunk.dtype.names:
+                    keep = ~np.isin(chunk["classification"], self.drop_classes)
+                    chunk_to_stack = chunk[keep]
+                    if len(chunk_to_stack) == 0:
+                        continue
+
+                finite_z = np.isfinite(chunk_to_stack["z"])
+                valid_z = chunk_to_stack["z"][finite_z]
+                count += int(valid_z.size)
+
+                if valid_z.size:
+                    z_min = min(z_min, float(np.min(valid_z)))
+                    z_max = max(z_max, float(np.max(valid_z)))
+
+                if "w" in chunk_to_stack.dtype.names:
+                    valid_w = chunk_to_stack["w"][np.isfinite(chunk_to_stack["w"])]
+                    if valid_w.size:
+                        w_min = min(w_min, float(np.min(valid_w)))
+                        w_max = max(w_max, float(np.max(valid_w)))
+
+                if "u" in chunk_to_stack.dtype.names:
+                    valid_u = chunk_to_stack["u"][np.isfinite(chunk_to_stack["u"])]
+                    if valid_u.size:
+                        u_min = min(u_min, float(np.min(valid_u)))
+                        u_max = max(u_max, float(np.max(valid_u)))
+
+                if self._accumulator:
+                    self._accumulator.update(chunk_to_stack, dataset_id)
+
+            else:
+                logger.debug(
+                    "Ignoring unsupported chunk type from %s: %s",
+                    dataset_str,
+                    type(chunk).__name__,
+                )
+
+            yield chunk_to_stack
+
+        if z_min == float("inf"):
+            stats_str = "No valid Z data"
+        else:
+            z_str = (
+                f"Z: [{z_min:.2e} to {z_max:.2e}]"
+                if abs(z_min) > 1e10 or abs(z_max) > 1e10
+                else f"Z: [{z_min:,.2f} to {z_max:,.2f}]"
+            )
+
+            w_str = ""
+            if w_min != float("inf"):
+                w_str = (
+                    f" | W: [{w_min:.2f}]"
+                    if w_min == w_max
+                    else f" | W: [{w_min:.2f} to {w_max:.2f}]"
+                )
+
+            u_str = ""
+            if u_min != float("inf"):
+                u_str = (
+                    f" | U: [{u_min:.2f}]"
+                    if u_min == u_max
+                    else f" | U: [{u_min:.2f} to {u_max:.2f}]"
+                )
+
+            stats_str = f"{z_str}{w_str}{u_str}"
+
+        logger.info(
+            "Stacked %s -> %s %s",
+            dataset_str,
+            colorize(f"{count:,}", BOLD) + " pts",
+            colorize(f"({stats_str})", CYAN),
+        )
+
+        if self._accumulator and dataset_id:
+            self._accumulator.mark_registered(dataset_id)
+
+    def teardown(self):
+        if self._accumulator is None:
+            return
+
+        logger.debug("Streams finished. Finalizing MultiStack...")
+
+        accumulator = self._accumulator
+
+        try:
+            accumulator.finalize()
+        finally:
+            accumulator.close()
+            self._accumulator = None
