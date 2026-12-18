@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### ADDED
+- Add `dump` methods to pixels and state to dump fusion states as xyz points.
+- Point `points2pixels` and `pixels2points` hooks to new elevation/fusion subsystem.
 - Port point_pixesl to fusion.pixels retaining functionality using the new fusion system.
 - Introduce a standalone elevation fusion subsystem (`globato.elevation.fusion`) as the foundation for consolidating elevation accumulation, storage, reduction and finalization functionality into a shared public API.
 - Add the `globato fusion` CLI for independent inspection, validation, manipulation and finalization of FusionStates.

@@ -39,6 +39,7 @@ FUSION_COMMANDS = [
     "info",
     "init",
     "validate",
+    "dump",
 ]
 
 
@@ -160,6 +161,176 @@ def compare_cmd(left, right, rtol, atol):
     click.echo(json.dumps(result, indent=2))
     if not result["equal"]:
         raise click.exceptions.Exit(1)
+
+
+@fusion_group.command("dump", cls=FetchezMainCommand)
+@click.argument("source", type=click.Path(dir_okay=False, allow_dash=True))
+@click.option(
+    "--format",
+    "input_format",
+    type=click.Choice(["xyz", "xyzw", "xyzwu", "fusion"]),
+    default="xyz",
+    show_default=True,
+)
+@click.option(
+    "--like",
+    type=INPUT,
+    help="Accumulate text points on this raster grid before dumping.",
+)
+@click.option("-R", "--region", help="West/east/south/north grid bounds.")
+@click.option("-E", "--res", help="Grid increment for accumulation.")
+@click.option("--crs", help="Region CRS (default EPSG:4326). No reprojection.")
+@click.option("--chunk-size", type=click.IntRange(min=1), default=100000)
+@click.option(
+    "--weight",
+    type=click.Choice(["mean", "sum"]),
+    default="mean",
+    help="Representative weight for finalized points.",
+)
+@click.option("-o", "--output", type=OUTPUT)
+@click.option("--overwrite", is_flag=True)
+@command_errors
+def dump_cmd(
+    source, input_format, like, region, res, crs, chunk_size, weight, output, overwrite
+):
+    """Dump local text points or finalized fusion cells as XYZWU.
+
+    With a grid, accumulate ALL text chunks before finalizing. Without a grid,
+    pass through original observations. Use '-' for text stdin.
+    """
+    from contextlib import ExitStack
+    from tempfile import TemporaryDirectory
+    import numpy as np
+    import rasterio
+    from rasterio.windows import Window
+    from globato.elevation.fusion.pixels import PointPixels
+    from globato.elevation.fusion.storage import staged_output
+
+    if source != "-" and not Path(source).is_file():
+        raise ValueError(f"Input does not exist: {source}")
+
+    if output is not None:
+        for path in (source if source != "-" else None, like):
+            if path is not None and (
+                output.resolve() == Path(path).resolve()
+                or (output.exists() and output.samefile(path))
+            ):
+                raise ValueError("Output must differ from inputs")
+
+    if input_format == "fusion" and (
+        source == "-" or any(v is not None for v in (like, region, res, crs))
+    ):
+        raise ValueError("Fusion raster input requires a path and no grid options")
+
+    if like and any(v is not None for v in (region, res, crs)):
+        raise ValueError("--like cannot be combined with region, resolution or CRS")
+
+    if (
+        not like
+        and any(v is not None for v in (region, res, crs))
+        and not (region and res)
+    ):
+        raise ValueError("Specify both --region and --res")
+
+    def text_chunks(stream):
+        names = list(input_format)
+        rows = []
+        for line_no, line in enumerate(stream, 1):
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+
+            try:
+                row = tuple(float(v) for v in line.split())
+                if len(row) != len(names):
+                    raise ValueError("wrong column count")
+
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid {input_format} record on line {line_no}: {exc}"
+                ) from exc
+
+            rows.append(row)
+            if len(rows) == chunk_size:
+                yield np.array(rows, dtype=[(n, "f8") for n in names])
+                rows = []
+        if rows:
+            yield np.array(rows, dtype=[(n, "f8") for n in names])
+
+    def raster_chunks(dataset):
+        datatype = fusion.detect_fusion_datatype(dataset)
+        if datatype == fusion.FUSION_STATE_DATATYPE:
+            fusion.validate_fusion_state(dataset)
+        elif datatype == fusion.FINALIZED_FUSION_DATATYPE:
+            fusion.validate_finalized_fusion(dataset)
+        else:
+            raise ValueError("Expected a FusionState or FinalizedFusion raster")
+
+        for _, window in dataset.block_windows(1):
+            if datatype == fusion.FUSION_STATE_DATATYPE:
+                final = fusion.FusionState.from_dataset(dataset, window).finalize()
+            else:
+                final = fusion.FinalizedFusion.from_dataset(dataset, window)
+
+            yield from final.dump(weight=weight)
+
+    def records(stack):
+        if input_format == "fusion":
+            yield from raster_chunks(stack.enter_context(rasterio.open(source)))
+            return
+
+        stream = (
+            click.get_text_stream("stdin")
+            if source == "-"
+            else stack.enter_context(open(source, encoding="utf-8"))
+        )
+        chunks = text_chunks(stream)
+        if not like and not region:
+            yield from chunks
+            return
+
+        if like:
+            grid = fusion.FusionGrid.from_dataset(like)
+        else:
+            from fetchez.spatial import Region
+
+            bounds = Region.from_list(
+                [float(v) for v in region.split("/")], srs=crs or "EPSG:4326"
+            )
+            grid = fusion.FusionGrid.from_region(bounds, res)
+
+        reducer = PointPixels(grid)
+        temp = stack.enter_context(TemporaryDirectory())
+        with fusion.FusionStore.create(Path(temp) / "working.tif", grid) as store:
+            for points in chunks:
+                state, win = reducer.accumulate(points)
+                if state is not None:
+                    window = Window(*win)
+                    current = store.read(window)
+                    current.data += state.data
+                    store.write(current, window)
+
+            for window in store.windows():
+                yield from store.read(window).finalize().dump(weight=weight)
+
+    with ExitStack() as stack:
+        if output is None:
+            stream = click.get_text_stream("stdout")
+        else:
+            tmp = stack.enter_context(staged_output(output, overwrite=overwrite))
+            stream = stack.enter_context(open(tmp, "w", encoding="utf-8"))
+
+        for points in records(stack):
+            fields = points.dtype.names or ()
+            data = np.column_stack(
+                [
+                    points[n]
+                    if n in fields
+                    else np.full(len(points), 1.0 if n == "w" else 0.0)
+                    for n in "xyzwu"
+                ]
+            )
+            np.savetxt(stream, data, fmt="%.17g")
 
 
 if __name__ == "__main__":

@@ -282,6 +282,28 @@ class FinalizedFusion:
 
         return out
 
+    def dump(self, *, weight="mean"):
+        """Yield XYZWU representative records, not recoverable raw observations.
+
+        Weight is mean by default; use sum for legacy pixels2points parity.
+        """
+        if weight not in ("mean", "sum"):
+            raise ValueError("Weight must be mean or sum")
+        weights = self.mean_weight if weight == "mean" else self.weight_sum
+        valid = self.valid
+        if np.any(valid):
+            chunk = np.rec.fromarrays(
+                [
+                    self.x[valid],
+                    self.y[valid],
+                    self.z[valid],
+                    weights[valid],
+                    self.uncertainty[valid],
+                ],
+                names=["x", "y", "z", "w", "u"],
+            )
+            yield chunk
+
 
 def finalize_fusion_state(state) -> FinalizedFusion:
     """Derive weighted values from additive FusionState arrays.
