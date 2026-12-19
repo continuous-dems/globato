@@ -500,8 +500,8 @@ class CollectionConsistency(ConsistencyScoring):
                 }
                 use_internal = self.internal_consistency and len(groups[group_key]) > 1
                 debug_this = self._debug_selected(entry, source_path, group_key)
-                debug_path = None
-                debug_staging = None
+                # debug_path = None
+                # debug_staging = None
 
                 # Evaluate the quality of the individual source against the
                 # rest of its survey. This catches consistently bad lines that
@@ -548,7 +548,7 @@ class CollectionConsistency(ConsistencyScoring):
                         dst_profile = src.profile.copy()
                         dst_profile.update(driver="GTiff", dtype="float64", nodata=None)
                         dst_profile.update(tiled=True, blockxsize=256, blockysize=256)
-                        dbg_profile = debug_profile(dst_profile) if debug_this else None
+                        # dbg_profile = debug_profile(dst_profile) if debug_this else None
                         tags = src.tags().copy()
                         tags.update(
                             GLOBATO_DATATYPE="FUSION_STATE",
@@ -573,7 +573,9 @@ class CollectionConsistency(ConsistencyScoring):
                                 tags=tags,
                             ) as dst,
                             (
-                                rasterio.open(debug_staging, "w", **dbg_profile)
+                                rasterio.open(
+                                    debug_staging, "w", **debug_profile(dst_profile)
+                                )
                                 if debug_this
                                 else nullcontext(None)
                             ) as debug_dst,
@@ -602,7 +604,9 @@ class CollectionConsistency(ConsistencyScoring):
                                     return_metrics=True,
                                     return_debug=debug_this,
                                 )
-                                if debug_this:
+                                if debug_this and isinstance(
+                                    debug_dst, rasterio.DatasetWriter
+                                ):
                                     factor, window_metrics, debug_data = result
                                     debug_dst.write(debug_data, window=window)
                                 else:
