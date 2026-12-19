@@ -604,9 +604,7 @@ class CollectionConsistency(ConsistencyScoring):
                                     return_metrics=True,
                                     return_debug=debug_this,
                                 )
-                                if debug_this and isinstance(
-                                    debug_dst, rasterio.DatasetWriter
-                                ):
+                                if debug_this and debug_dst is not None:
                                     factor, window_metrics, debug_data = result
                                     debug_dst.write(debug_data, window=window)
                                 else:
@@ -638,8 +636,9 @@ class CollectionConsistency(ConsistencyScoring):
                     if os.path.exists(staging):
                         os.unlink(staging)
 
-                    if debug_staging and os.path.exists(debug_staging):
-                        os.unlink(debug_staging)
+                    if debug_this:
+                        if debug_staging and os.path.exists(debug_staging):
+                            os.unlink(debug_staging)
 
                 if adjusted_cells == 0 and self.reuse_unchanged:
                     qc_path.unlink(missing_ok=True)
