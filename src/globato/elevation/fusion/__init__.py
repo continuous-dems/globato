@@ -1,9 +1,4 @@
-"""
--globato.elevation.fusion
--~~~~~~~~~~~~~~~~~~~~~~~~
-
-Public elevation fusion API, independent of hook execution.
-"""
+"""Public elevation fusion API, independent of hook execution."""
 
 from .grid import FusionGrid
 from .operations import (
@@ -17,6 +12,9 @@ from .operations import (
     validate,
 )
 from .accumulator import FusionAccumulator
+from .collection import FusionCollection, FusionContribution, CollectionReferences
+from .consistency import CollectionConsistency
+from .quality import support_factor, consistency_factor, finalized_quality_factor
 from .reduction import FusionReduction, StackUpdate, VALID_STRATEGIES
 from .pixels import PointPixels, PreparedPoints
 from .schema import (
@@ -63,6 +61,13 @@ from .validation import (
 __all__ = [
     "FusionGrid",
     "FusionAccumulator",
+    "FusionCollection",
+    "FusionContribution",
+    "CollectionReferences",
+    "CollectionConsistency",
+    "support_factor",
+    "consistency_factor",
+    "finalized_quality_factor",
     "FusionReduction",
     "StackUpdate",
     "VALID_STRATEGIES",

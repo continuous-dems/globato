@@ -305,6 +305,29 @@ class FinalizedFusion:
             yield chunk
 
 
+def _finalized_elevation_fields(state, *, min_abs_weight=0.0):
+    """Shared elevation/dispersion math without allocating unused fields.
+
+    QC can require a positive minimum absolute weight for its evidence mask;
+    ordinary finalization continues accepting every finite nonzero weight.
+    """
+    count = np.asarray(state["count"], dtype=np.float64)
+    weight_sum = np.asarray(state["weight_sum"], dtype=np.float64)
+    z_sum = np.asarray(state["z_weighted_sum"], dtype=np.float64)
+    z2_sum = np.asarray(state["z2_weighted_sum"], dtype=np.float64)
+    valid = (
+        (count > 0) & np.isfinite(weight_sum) & (np.abs(weight_sum) > min_abs_weight)
+    )
+    z = np.full(count.shape, np.nan, dtype=np.float64)
+    stddev = np.zeros(count.shape, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z[valid] = z_sum[valid] / weight_sum[valid]
+        second_moment = z2_sum[valid] / weight_sum[valid]
+        variance = second_moment - np.square(z[valid])
+        stddev[valid] = np.sqrt(np.clip(variance, 0.0, None))
+    return z, stddev, count, valid
+
+
 def finalize_fusion_state(state) -> FinalizedFusion:
     """Derive weighted values from additive FusionState arrays.
 
@@ -312,33 +335,23 @@ def finalize_fusion_state(state) -> FinalizedFusion:
     uncertainty with observed cell dispersion. Both are returned separately.
     """
 
-    count = np.asarray(state["count"], dtype=np.float64)
+    z, stddev, count, valid = _finalized_elevation_fields(state)
     weight_sum = np.asarray(state["weight_sum"], dtype=np.float64)
-    z_sum = np.asarray(state["z_weighted_sum"], dtype=np.float64)
-    z2_sum = np.asarray(state["z2_weighted_sum"], dtype=np.float64)
     wu2_sum = np.asarray(state["weighted_uncertainty_sq"], dtype=np.float64)
     x_sum = np.asarray(state["x_weighted_sum"], dtype=np.float64)
     y_sum = np.asarray(state["y_weighted_sum"], dtype=np.float64)
 
-    valid = (count > 0) & np.isfinite(weight_sum) & (weight_sum != 0)
     shape = count.shape
 
-    z = np.full(shape, np.nan, dtype=np.float64)
     x = np.full(shape, np.nan, dtype=np.float64)
     y = np.full(shape, np.nan, dtype=np.float64)
     mean_weight = np.zeros(shape, dtype=np.float64)
     uncertainty = np.zeros(shape, dtype=np.float64)
-    stddev = np.zeros(shape, dtype=np.float64)
 
     with np.errstate(divide="ignore", invalid="ignore"):
-        z[valid] = z_sum[valid] / weight_sum[valid]
         x[valid] = x_sum[valid] / weight_sum[valid]
         y[valid] = y_sum[valid] / weight_sum[valid]
         mean_weight[valid] = weight_sum[valid] / count[valid]
-
-        second_moment = z2_sum[valid] / weight_sum[valid]
-        variance = second_moment - np.square(z[valid])
-        stddev[valid] = np.sqrt(np.clip(variance, 0.0, None))
 
         uncertainty[valid] = np.sqrt(np.clip(wu2_sum[valid], 0.0, None)) / np.abs(
             weight_sum[valid]
