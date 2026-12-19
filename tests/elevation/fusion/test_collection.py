@@ -24,6 +24,7 @@ def make_state(path, z, *, count=10, weight=1, group=None, grid=None):
     tags = {"GLOBATO_SURVEY_ID": group} if group is not None else {}
     with fusion.FusionStore.create(path, grid, tags=tags) as store:
         store.write(state)
+
     return fusion.FusionContribution(path, group), state
 
 
@@ -41,10 +42,12 @@ def test_collection_membership(tmp_path):
     assert collection.subset([b, a]).paths == (a.path, b.path)
     with pytest.raises(ValueError, match="Conflicting groups"):
         fusion.FusionCollection([a, fusion.FusionContribution(alias, "different")])
+
     hard = tmp_path / "hard.tif"
     hard.hardlink_to(a.path)
     with pytest.raises(ValueError, match="hard-linked"):
         fusion.FusionCollection([a, hard])
+
     with pytest.raises(ValueError, match="known contributions"):
         collection.subset([fusion.FusionContribution(a.path, "different")])
 
@@ -62,14 +65,17 @@ def test_reference_membership_cleanup_and_values(tmp_path):
         np.testing.assert_array_equal(global_state.data, av.add(bv).add(cv).data)
         np.testing.assert_array_equal(global_state.subtract(group_state).data, cv.data)
         np.testing.assert_array_equal(group_state.subtract(av).data, bv.data)
+
     assert not global_path.exists() and not group_path.exists() and c.path.exists()
     with pytest.raises(ValueError, match="Output must differ"):
         with collection.references(global_path, {"g": c.path}):
             pass
+
     assert c.path.exists()
     with pytest.raises(RuntimeError):
         with collection.references(global_path, {"g": group_path}):
             raise RuntimeError("injected")
+
     assert not global_path.exists() and not group_path.exists()
 
 
@@ -84,6 +90,7 @@ def test_collection_reduce_order_and_registration(tmp_path, strategy):
     reduction = fusion.FusionReduction(strategy, "1/10")
     for _, state in inputs:
         reduction.reduce(expected.data, state.data)
+
     for budget in (1, 2, 4):
         path = tmp_path / f"reduce-{budget}.tif"
         collection.reduce(
@@ -100,6 +107,7 @@ def test_collection_reduce_order_and_registration(tmp_path, strategy):
             assert json.loads(src.tags()["GLOBATO_PROVENANCE"]) == [
                 m.path.name for m, _ in inputs
             ]
+
     with pytest.raises(ValueError, match="Duplicate input artifact"):
         fusion.reduce([inputs[0][0].path] * 2, tmp_path / "duplicate.tif")
 
@@ -141,9 +149,11 @@ def test_collection_qc_internal_protection_and_debug(tmp_path, hard):
         assert np.all(actual["weight_sum"] < cv["weight_sum"])
         f = actual["weight_sum"] / cv["weight_sum"]
         np.testing.assert_allclose(actual.data, cv.reweight(f).data)
+
     with rasterio.open(result["debug_path"]) as src:
         assert src.count == 30
         assert src.descriptions[0] == "qc_factor"
+
     assert not list((tmp_path / "qc").glob("fusion_consistency_global_*"))
     assert not list((tmp_path / "qc").glob("fusion_consistency_group_*"))
     fusion.validate([result["path"]], deep=True)
@@ -177,15 +187,17 @@ def test_group_and_consistency_cli(tmp_path):
             "1",
         ],
     )
-    assert result.exit_code == 0, result.output
-    groups = json.loads(result.output)
+    assert result.exit_code == 0, result.stdout
+    groups = json.loads(result.stdout)
     assert len(groups) == 2 and len(groups[0]["members"]) == 2
     assert np.all(fusion.FusionState.from_dataset(groups[0]["path"])["count"] == 20)
     manifest = tmp_path / "manifest.json"
+    # manifest.unlink(missing_ok=True)
     manifest.write_text(
         json.dumps([{"path": m.path.name, "group": m.group} for m in (a, b, c)])
     )
     settings = tmp_path / "settings.json"
+    # settings.unlink(missing_ok=True)
     settings.write_text(json.dumps({"min_peer_cells": 1}))
     result = runner.invoke(
         fusion_group,
@@ -203,6 +215,7 @@ def test_group_and_consistency_cli(tmp_path):
         ],
     )
     assert result.exit_code == 0, result.output
+    print(result.output)
     results = json.loads(result.output)
     assert results[str(c.path)]["metrics"]["removed_cells"] == 49
 

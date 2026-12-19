@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 globato.elevation.fusion.consistency
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Independent-acquisition FusionState consistency QC.
 

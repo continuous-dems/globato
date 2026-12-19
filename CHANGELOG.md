@@ -8,15 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### ADDED
-- Introduced FusionAccumulator and FusionReduction.
-- Migrated MultiStackAccumulator to the shared engine.
-- Migrated side-stack accumulation and storage.
-- Add fusion accumulate and fusion reduce commands to fusion cli.
-- Add `dump` methods to pixels and state to dump fusion states as xyz points.
-- Point `points2pixels` and `pixels2points` hooks to new elevation/fusion subsystem.
-- Port point_pixesl to fusion.pixels retaining functionality using the new fusion system.
-- Introduce a standalone elevation fusion subsystem (`globato.elevation.fusion`) as the foundation for consolidating elevation accumulation, storage, reduction and finalization functionality into a shared public API.
-- Add the `globato fusion` CLI for independent inspection, validation, manipulation and finalization of FusionStates.
+* Introduce `FusionCollection` for shared contribution selection, grouping, aggregation, reduction and independent reference construction.
+* Add `globato fusion group` and `globato fusion consistency` commands.
+* Expose collection consistency scoring and local finalized elevation quality factors through the public elevation fusion API.
+* Introduced FusionAccumulator and FusionReduction.
+* Migrated MultiStackAccumulator to the shared engine.
+* Migrated side-stack accumulation and storage.
+* Add fusion accumulate and fusion reduce commands to fusion cli.
+* Add `dump` methods to pixels and state to dump fusion states as xyz points.
+* Point `points2pixels` and `pixels2points` hooks to new elevation/fusion subsystem.
+* Port point_pixesl to fusion.pixels retaining functionality using the new fusion system.
+* Introduce a standalone elevation fusion subsystem (`globato.elevation.fusion`) as the foundation for consolidating elevation accumulation, storage, reduction and finalization functionality into a shared public API.
+* Add the `globato fusion` CLI for independent inspection, validation, manipulation and finalization of FusionStates.
 * Added the `fusion_consistency` collection-stage hook for observation-based quality control of SideStack FusionStates, using independent survey comparisons without generating interpolated reference DEMs.
 * Added survey-aware internal and external consistency evaluation, including leave-one-out references, adaptive residual scoring, spatial support, and protection of internally corroborated observations.
 * Added configurable relative, spatial, and extreme-disagreement evidence for conservative source-cell rejection, with optional hard filtering that preserves the original FusionState statistics of accepted cells.
@@ -28,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `stack_qc_review` hook: optional HTML review (before/after hillshades) of Stack QC results, written after the final DEM; recipes and `globato build` add it with fetchez's `ensure-hook` modifier.
 
 ### CHANGED
+* Migrate stack combination and FusionState consistency QC to the shared collection and accumulation infrastructure.
+* Consolidate MultiStack support and consistency weighting into the elevation subsystem.
+* Reuse canonical FusionState arithmetic, finalization and storage throughout consistency processing while retaining existing scientific behavior and diagnostic schemas.
 * Replaced `cap_globato` in tests/conftest with `reset_logging_infrastructre` (from fetchez) for loggin compatibility in tests.
 * Updated tests that used `cap_globato` to use `caplog` directly.
 * Updated the `globato-dem` recipe schema to support optional `fusion_consistency` and `stack_qc` stages, including validation of processing order and source/output artifact chaining.

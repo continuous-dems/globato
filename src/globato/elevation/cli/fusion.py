@@ -420,6 +420,7 @@ def _collection_from_cli(inputs, manifest, group_by):
     if manifest is not None:
         if inputs:
             raise ValueError("Use either input paths or --manifest, not both")
+
         records = json.loads(manifest.read_text(encoding="utf-8"))
         if not isinstance(records, list) or not records:
             raise ValueError(
@@ -429,9 +430,11 @@ def _collection_from_cli(inputs, manifest, group_by):
         for record in records:
             if not isinstance(record, dict) or not isinstance(record.get("path"), str):
                 raise ValueError("Every manifest record must have a string path")
+
             metadata = record.get("metadata", {})
             if not isinstance(metadata, dict):
                 raise ValueError("Manifest metadata must be an object")
+
             members.append(
                 fusion.FusionContribution(
                     manifest.parent / record["path"],
@@ -440,12 +443,15 @@ def _collection_from_cli(inputs, manifest, group_by):
                 )
             )
         return fusion.FusionCollection(members)
+
     if not inputs:
         raise ValueError("Specify input paths or --manifest")
+
     members = []
     for path in inputs:
         with rasterio.open(path) as src:
             tags = src.tags()
+
         key = source_group_key(
             tags, path, None if group_by.lower() == "none" else group_by
         )
@@ -453,6 +459,7 @@ def _collection_from_cli(inputs, manifest, group_by):
         metadata.setdefault("dataset_id", tags.get("GLOBATO_SOURCE_ID"))
         metadata.setdefault("survey_id", tags.get("GLOBATO_SURVEY_ID"))
         members.append(fusion.FusionContribution(path, key, metadata))
+
     return fusion.FusionCollection(members)
 
 
