@@ -42,6 +42,8 @@ FUSION_COMMANDS = [
     "dump",
     "accumulate",
     "reduce",
+    "consistency",
+    "group",
 ]
 
 
@@ -408,6 +410,172 @@ def reduce_cmd(inputs, strategy, weight_threshold, max_open, output, overwrite):
             overwrite=overwrite,
         )
     )
+
+
+def _collection_from_cli(inputs, manifest, group_by):
+    """Read explicit membership or group raster paths by a source tag."""
+    import rasterio
+    from globato.elevation.fusion.grouping import source_group_key
+
+    if manifest is not None:
+        if inputs:
+            raise ValueError("Use either input paths or --manifest, not both")
+
+        records = json.loads(manifest.read_text(encoding="utf-8"))
+        if not isinstance(records, list) or not records:
+            raise ValueError(
+                "Manifest must be a nonempty JSON list of contribution records"
+            )
+        members = []
+        for record in records:
+            if not isinstance(record, dict) or not isinstance(record.get("path"), str):
+                raise ValueError("Every manifest record must have a string path")
+
+            metadata = record.get("metadata", {})
+            if not isinstance(metadata, dict):
+                raise ValueError("Manifest metadata must be an object")
+
+            members.append(
+                fusion.FusionContribution(
+                    manifest.parent / record["path"],
+                    record.get("group"),
+                    metadata,
+                )
+            )
+        return fusion.FusionCollection(members)
+
+    if not inputs:
+        raise ValueError("Specify input paths or --manifest")
+
+    members = []
+    for path in inputs:
+        with rasterio.open(path) as src:
+            tags = src.tags()
+
+        key = source_group_key(
+            tags, path, None if group_by.lower() == "none" else group_by
+        )
+        metadata = dict(tags)
+        metadata.setdefault("dataset_id", tags.get("GLOBATO_SOURCE_ID"))
+        metadata.setdefault("survey_id", tags.get("GLOBATO_SURVEY_ID"))
+        members.append(fusion.FusionContribution(path, key, metadata))
+
+    return fusion.FusionCollection(members)
+
+
+@fusion_group.command("group", cls=FetchezMainCommand)
+@click.argument("inputs", nargs=-1, type=INPUT)
+@click.option(
+    "--manifest",
+    type=INPUT,
+    help="JSON list of path/group records (relative to manifest).",
+)
+@click.option(
+    "--group-by",
+    default="GLOBATO_SURVEY_ID",
+    show_default=True,
+    help="Raster metadata tag, or 'none' for independent files. Ignored for a manifest.",
+)
+@click.option(
+    "-o",
+    "--output-dir",
+    required=True,
+    type=click.Path(file_okay=False, path_type=Path),
+)
+@click.option("--max-open", type=click.IntRange(min=1))
+@click.option("--overwrite", is_flag=True)
+@command_errors
+def group_cmd(inputs, manifest, group_by, output_dir, max_open, overwrite):
+    """Persist one additive FusionState per group and print its membership as JSON."""
+    collection = _collection_from_cli(inputs, manifest, group_by)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    outputs = [
+        (key, members, output_dir / f"group_{i:04d}.fusion.tif")
+        for i, (key, members) in enumerate(collection.groups().items(), 1)
+    ]
+    collection.check_outputs((path for _, _, path in outputs), overwrite=overwrite)
+    result = []
+    for key, members, path in outputs:
+        collection.subset(members).aggregate(
+            path, overwrite=overwrite, max_open=max_open, role="collection-group"
+        )
+        result.append(
+            {
+                "group": key,
+                "path": str(path.resolve()),
+                "members": [str(member.path) for member in members],
+            }
+        )
+    click.echo(json.dumps(result, indent=2))
+
+
+@fusion_group.command("consistency", cls=FetchezMainCommand)
+@click.argument("inputs", nargs=-1, type=INPUT)
+@click.option(
+    "--manifest",
+    type=INPUT,
+    help="JSON list of path/group records (relative to manifest).",
+)
+@click.option(
+    "--group-by",
+    default="GLOBATO_SURVEY_ID",
+    show_default=True,
+    help="Raster metadata tag, or 'none' for independent files. Ignored for a manifest.",
+)
+@click.option(
+    "-o",
+    "--output-dir",
+    required=True,
+    type=click.Path(file_okay=False, path_type=Path),
+)
+@click.option(
+    "--settings", type=INPUT, help="JSON object of CollectionConsistency options."
+)
+@click.option("--radius", type=click.IntRange(min=1))
+@click.option("--hard/--soft", default=None)
+@click.option("--debug/--no-debug", default=None)
+@click.option("--keep-intermediates/--remove-intermediates", default=None)
+@click.option(
+    "--max-open",
+    type=click.IntRange(min=1),
+    help="Bound readers during additive reference construction.",
+)
+@command_errors
+def consistency_cmd(
+    inputs,
+    manifest,
+    group_by,
+    output_dir,
+    settings,
+    radius,
+    hard,
+    debug,
+    keep_intermediates,
+    max_open,
+):
+    """Evaluate contributions against independent groups and print QC results as JSON."""
+    collection = _collection_from_cli(inputs, manifest, group_by)
+    options = json.loads(settings.read_text(encoding="utf-8")) if settings else {}
+    if not isinstance(options, dict):
+        raise ValueError("Settings must be a JSON object")
+    # Grouping is fixed by membership; group_by is only the historical digest label.
+    if "group_by" in options:
+        raise ValueError("Use --group-by or manifest membership, not settings.group_by")
+    options["group_by"] = "manifest" if manifest else group_by
+    for name, value in (
+        ("radius", radius),
+        ("hard", hard),
+        ("debug", debug),
+        ("keep_intermediates", keep_intermediates),
+    ):
+        if value is not None:
+            options[name] = value
+    try:
+        scorer = fusion.CollectionConsistency(**options)
+    except TypeError as exc:
+        raise ValueError(f"Invalid consistency settings: {exc}") from exc
+    result = scorer.process(collection, output_dir, max_open=max_open)
+    click.echo(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

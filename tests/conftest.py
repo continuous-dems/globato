@@ -1,19 +1,56 @@
 import logging
+
 import pytest
+
+
+def _logger_state(logger):
+    return {
+        "handlers": list(logger.handlers),
+        "level": logger.level,
+        "propagate": logger.propagate,
+        "disabled": logger.disabled,
+        "filters": list(logger.filters),
+    }
+
+
+def _restore_logger(logger, state):
+    logger.handlers[:] = state["handlers"]
+    logger.setLevel(state["level"])
+    logger.propagate = state["propagate"]
+    logger.disabled = state["disabled"]
+    logger.filters[:] = state["filters"]
 
 
 @pytest.fixture(autouse=True)
 def reset_logging_infrastructure():
-    root_logger = logging.getLogger()
-    orig_handlers = list(root_logger.handlers)
-    orig_level = root_logger.level
+    root = logging.getLogger()
+    manager = root.manager
 
-    my_logger = logging.getLogger("globato")
-    orig_propagate = my_logger.propagate
+    root_state = _logger_state(root)
+    disable_level = manager.disable
 
-    yield
+    logger_states = {
+        name: _logger_state(logger)
+        for name, logger in manager.loggerDict.items()
+        if isinstance(logger, logging.Logger)
+    }
 
-    root_logger.handlers = orig_handlers
-    root_logger.setLevel(orig_level)
+    try:
+        yield
+    finally:
+        _restore_logger(root, root_state)
+        logging.disable(disable_level)
 
-    my_logger.propagate = orig_propagate
+        for name, logger in list(manager.loggerDict.items()):
+            if not isinstance(logger, logging.Logger):
+                continue
+
+            if name in logger_states:
+                _restore_logger(logger, logger_states[name])
+            else:
+                # Reset loggers created during the test.
+                logger.handlers.clear()
+                logger.filters.clear()
+                logger.setLevel(logging.NOTSET)
+                logger.propagate = True
+                logger.disabled = False

@@ -1,9 +1,4 @@
-"""
-globato.elevation.fusion.operations
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Bounded-memory operations on persisted FusionStates.
-"""
+"""Bounded-memory operations on persisted FusionStates."""
 
 from contextlib import ExitStack
 from pathlib import Path
@@ -25,7 +20,6 @@ from .validation import (
     finalized_numerical_errors,
 )
 from .schema import FUSION_STATE_DATATYPE, FINALIZED_FUSION_STORAGE_TAG
-from .accumulator import FusionAccumulator
 
 
 def _distinct_output(output, inputs):
@@ -64,11 +58,9 @@ def _input_budget(max_open):
                 used = len(os.listdir("/proc/self/fd"))
             except OSError:
                 used = 16
-
             budget = max(1, min(budget, (soft - used - 8) // 3))
     except (ImportError, OSError, ValueError):
         pass
-
     return min(budget, max_open) if max_open is not None else budget
 
 
@@ -77,21 +69,17 @@ def _ordered_inputs(inputs, output, max_open):
     paths = [Path(p).resolve() for p in inputs]
     if not paths:
         raise ValueError("At least one input is required")
-
     seen = set()
     for path in paths:
         info = path.stat()
         key = (info.st_dev, info.st_ino)
         if key in seen:
             raise ValueError("Duplicate input artifact")
-
         seen.add(key)
-
     _distinct_output(output, paths)
     budget = _input_budget(max_open)
     with FusionStore.open(paths[0]) as first:
         grid = first.grid
-
     return paths, grid, budget
 
 
@@ -118,10 +106,8 @@ def combine(inputs, output, *, overwrite=False, max_open=None):
                         else:
                             state = dst.read(window)
                             remaining = sources
-
                         for src in remaining:
                             state.data += src.read(window).data
-
                         # Always write later batches, including cancellations to zero.
                         if offset or np.any(state.data):
                             dst.write(state, window)
@@ -132,6 +118,8 @@ def accumulate(
     chunks, output, grid, *, overwrite=False, source_weight=1.0, source_uncertainty=0.0
 ):
     """Persist additive observations from a stream of structured point chunks."""
+    from .accumulator import FusionAccumulator
+
     with staged_output(output, overwrite=overwrite) as tmp:
         with FusionAccumulator(grid, tmp, overwrite=True) as accumulator:
             for points in chunks:
@@ -140,7 +128,6 @@ def accumulate(
                     source_weight=source_weight,
                     source_uncertainty=source_uncertainty,
                 )
-
     return Path(output)
 
 
@@ -154,34 +141,16 @@ def reduce(
     max_open=None,
 ):
     """Reduce ordered whole artifacts. Each input is one contribution."""
+    from .collection import FusionCollection
+
     paths, grid, budget = _ordered_inputs(inputs, output, max_open)
-    with staged_output(output, overwrite=overwrite) as tmp:
-        with FusionAccumulator(
-            grid,
-            tmp,
-            strategy=strategy,
-            weight_threshold=weight_threshold,
-            overwrite=True,
-        ) as accumulator:
-            for offset in range(0, len(paths), budget):
-                with ExitStack() as stack:
-                    sources = [
-                        stack.enter_context(FusionStore.open(p, grid=grid))
-                        for p in paths[offset : offset + budget]
-                    ]
-
-                    for window in accumulator.store.windows():
-                        current = accumulator.store.read(window)
-                        changed = False
-                        for src in sources:
-                            result = accumulator.reduce_state(
-                                current.data, src.read(window).data
-                            )
-                            changed |= bool(np.any(result.accepted))
-
-                        if changed:
-                            accumulator.store.write(current, window)
-    return Path(output)
+    return FusionCollection(paths, grid=grid).reduce(
+        output,
+        strategy=strategy,
+        weight_threshold=weight_threshold,
+        overwrite=overwrite,
+        max_open=budget,
+    )
 
 
 def finalize(
@@ -283,7 +252,6 @@ def inspect(path, *, stats=False):
         if stats:
             if result["schema_errors"]:
                 raise ValueError("; ".join(result["schema_errors"]))
-
             occupied = valid = 0
             count = 0.0
             zmin, zmax = np.inf, -np.inf
@@ -297,12 +265,10 @@ def inspect(path, *, stats=False):
                 else:
                     final = FinalizedFusion.from_dataset(src, window)
                     count += float(np.sum(final.count[final.valid]))
-
                 valid += int(np.count_nonzero(final.valid))
                 z = final.z[final.valid & np.isfinite(final.z)]
                 if z.size:
                     zmin, zmax = min(zmin, float(z.min())), max(zmax, float(z.max()))
-
             result["statistics"] = dict(
                 occupied_cells=occupied if accumulated else None,
                 valid_cells=valid,
@@ -318,7 +284,6 @@ def validate(paths, *, deep=False):
     paths = list(paths)
     if not paths:
         raise ValueError("At least one input is required")
-
     grid = None
     for path in paths:
         with rasterio.open(path) as src:
@@ -326,10 +291,8 @@ def validate(paths, *, deep=False):
             actual = FusionGrid.from_dataset(src)
             if grid is not None:
                 errors.extend(grid.compatibility_errors(actual))
-
             if errors:
                 raise ValueError(f"{path}: " + "; ".join(errors))
-
             grid = actual
             if deep:
                 for _, window in src.block_windows(1):
@@ -338,7 +301,6 @@ def validate(paths, *, deep=False):
                     else:
                         final = FinalizedFusion.from_dataset(src, window)
                         errors = finalized_numerical_errors(final)
-
                     if errors:
                         raise ValueError(f"{path}, {window}: " + "; ".join(errors))
 
@@ -358,7 +320,6 @@ def compare(left, right, *, rtol=0.0, atol=0.0):
             finite = np.isfinite(x.data) & np.isfinite(y.data)
             with np.errstate(invalid="ignore", over="ignore"):
                 diff = np.where(finite, x.data - y.data, np.inf)
-
             maxima = np.maximum(maxima, np.max(np.abs(diff), axis=(1, 2)))
             squared += np.sum(np.square(diff), axis=(1, 2))
             mismatches += np.count_nonzero(

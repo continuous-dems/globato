@@ -6,7 +6,7 @@ pytest.importorskip("fetchez.hooks")
 from fetchez.spatial import Region
 from globato.elevation.fusion import FusionGrid, FusionState
 from globato.elevation.fusion.pixels import PointPixels
-from globato.elevation.hooks.point_pixels import (
+from globato.elevation.hooks.fusion.point_pixels import (
     Point2PixelStream,
     PixelsToPoints,
     PointPixels as LegacyPointPixels,

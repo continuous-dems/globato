@@ -12,8 +12,8 @@ from globato.elevation.fusion import (
     PointPixels,
     finalize_block,
 )
-from globato.elevation.hooks.multi_stack import MultiStackAccumulator
-from globato.elevation.hooks.side_stack import (
+from globato.elevation.hooks.fusion.multi_stack import MultiStackAccumulator
+from globato.elevation.hooks.fusion.side_stack import (
     SideStackGenerate,
     validate_sidestack,
     _resolve_grid,
