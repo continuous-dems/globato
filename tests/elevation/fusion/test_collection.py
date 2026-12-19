@@ -214,8 +214,7 @@ def test_group_and_consistency_cli(tmp_path):
             "--hard",
         ],
     )
-    assert result.exit_code == 0, result.output
-    print(result.output)
+    assert result.exit_code == 0, result.stdout
     results = json.loads(result.output)
     assert results[str(c.path)]["metrics"]["removed_cells"] == 49
 
