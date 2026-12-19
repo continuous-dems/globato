@@ -99,7 +99,7 @@ globato_module_bundles = "globato.modules.bundles"
 
 [project.entry-points."fetchez.hooks"]
 globato_hooks = "globato.hooks"
-elevation_hooks = "globato.elevation.hooks"
+# elevation_hooks = "globato.elevation.hooks"
 
 [project.entry-points."fetchez.hooks.presets"]
 globato_hook_presets = "globato.hooks.presets"
