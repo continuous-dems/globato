@@ -44,6 +44,7 @@ FUSION_COMMANDS = [
     "reduce",
     "consistency",
     "group",
+    "lineage",
 ]
 
 
@@ -576,6 +577,21 @@ def consistency_cmd(
         raise ValueError(f"Invalid consistency settings: {exc}") from exc
     result = scorer.process(collection, output_dir, max_open=max_open)
     click.echo(json.dumps(result, indent=2))
+
+
+@fusion_group.command("lineage")
+@click.argument("path", type=INPUT)
+@command_errors
+def lineage_cmd(path):
+    """Read and validate the artifact's declared operation lineage."""
+    if path.suffix.lower() == ".json":
+        from globato.elevation.fusion.lineage import read_record
+
+        record = read_record(path)
+    else:
+        record = fusion.read_lineage(path)
+
+    click.echo(json.dumps(record, indent=2))
 
 
 if __name__ == "__main__":

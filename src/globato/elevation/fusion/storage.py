@@ -18,6 +18,7 @@ from .grid import FusionGrid
 from .schema import FUSION_STATE_BAND_MAP, FUSION_STATE_DATATYPE, FUSION_STATE_VERSION
 from .state import FusionState
 from .validation import validate_fusion_state
+from .lineage import lineage_path, publish_lineage, IDENTITY_TAGS
 
 
 def checked_window(grid, window):
@@ -41,6 +42,10 @@ class FusionStore:
     def __init__(self, dataset):
         self.dataset = dataset
         self.grid = FusionGrid.from_dataset(dataset)
+        self._lineage_attached = (
+            bool(dataset.tags().get("GLOBATO_ARTIFACT_ID"))
+            or lineage_path(Path(dataset.name).resolve()).exists()
+        )
 
     @classmethod
     def open(cls, path, mode="r", *, grid=None):
@@ -92,7 +97,13 @@ class FusionStore:
             for name, index in FUSION_STATE_BAND_MAP.items():
                 dst.set_band_description(index, name)
 
-            dst.update_tags(**(tags or {}))
+            dst.update_tags(
+                **{
+                    key: value
+                    for key, value in (tags or {}).items()
+                    if key not in IDENTITY_TAGS
+                }
+            )
             dst.update_tags(
                 GLOBATO_DATATYPE=FUSION_STATE_DATATYPE,
                 GLOBATO_FUSION_VERSION=str(FUSION_STATE_VERSION),
@@ -104,6 +115,7 @@ class FusionStore:
                         window=window,
                     )
 
+        lineage_path(path.resolve()).unlink(missing_ok=True)
         return cls.open(path, "r+")
 
     @property
@@ -124,6 +136,13 @@ class FusionStore:
         window = self._window(window)
         if state.shape != (int(window.height), int(window.width)):
             raise ValueError("State shape must match write window")
+
+        if self._lineage_attached:
+            from .lineage import IDENTITY_TAGS, lineage_path
+
+            self.dataset.update_tags(**{key: "" for key in IDENTITY_TAGS})
+            lineage_path(Path(self.dataset.name).resolve()).unlink(missing_ok=True)
+            self._lineage_attached = False
 
         self.dataset.write(state.data, window=window)
 
@@ -160,5 +179,9 @@ def staged_output(path, *, overwrite=False):
         else:
             # Atomic no-clobber publication on the same filesystem.
             os.link(tmp, path)
+
+        publish_lineage(tmp, path)
+
     finally:
         Path(tmp).unlink(missing_ok=True)
+        lineage_path(tmp).unlink(missing_ok=True)

@@ -6,15 +6,22 @@ Incremental disk-backed accumulation, independent of hooks and identities.
 """
 
 from __future__ import annotations
+
 import json
 import threading
 from pathlib import Path
+
 import numpy as np
+import rasterio
 from rasterio.windows import Window
+
+from fetchez.utils.identity import canonicalize
+
 from .pixels import PointPixels
 from .state import FusionState, finalize_block
 from .storage import FusionStore
 from .reduction import FusionReduction
+from .lineage import make_lineage, write_lineage
 
 
 class FusionAccumulator:
@@ -47,6 +54,9 @@ class FusionAccumulator:
         self.wts = self.reduction.wts
         self.lock = threading.RLock()
         self.pixel_binner = PointPixels(grid)
+        self.completed_inputs = []
+        self._stream_lineage_record = None
+        self.resumed_existing = bool(resume and Path(self.state_fn).exists())
         metadata = dict(tags or {})
         metadata.update(
             GLOBATO_STACK_STRATEGY=self.strategy,
@@ -63,6 +73,7 @@ class FusionAccumulator:
                     != self.wts.tolist()
                 ):
                     raise ValueError("Resume reduction strategy or weight tiers differ")
+
             except BaseException:
                 self.store.close()
                 raise
@@ -148,8 +159,11 @@ class FusionAccumulator:
                 in json.loads(self.store.tags.get(self.PROVENANCE_TAG, "[]"))
             )
 
-    def mark_registered(self, dataset_id):
+    def mark_registered(self, dataset_id, *, lineage_reference=None):
         if dataset_id:
+            if lineage_reference is not None:
+                lineage_reference = canonicalize(lineage_reference)
+
             with self.lock:
                 registry = json.loads(self.store.tags.get(self.PROVENANCE_TAG, "[]"))
                 if dataset_id not in registry:
@@ -157,10 +171,41 @@ class FusionAccumulator:
                     self.store.update_tags(
                         **{self.PROVENANCE_TAG: json.dumps(registry)}
                     )
+                    if lineage_reference is not None:
+                        self.completed_inputs.append(lineage_reference)
 
     @staticmethod
     def finalized_block(state_data, ndv):
         return finalize_block(state_data, ndv=ndv)
+
+    def record_stream_lineage(self):
+        """Snapshot completed registrations, not a replayable reduction history.
+
+        Streams may be interleaved or partially applied before interruption;
+        legacy registries are not proof of complete membership.
+        """
+        if self._stream_lineage_record is not None:
+            return self._stream_lineage_record
+
+        self.close()
+        with rasterio.open(self.state_fn) as src:
+            registrations = json.loads(src.tags().get(self.PROVENANCE_TAG, "[]"))
+
+        record = make_lineage(
+            self.grid,
+            "stream-accumulate",
+            self.completed_inputs,
+            settings=dict(
+                strategy=self.strategy,
+                weight_tiers=self.wts.tolist(),
+                registration_order="completion_not_reduction",
+                legacy_registrations=registrations,
+                resumed_existing=self.resumed_existing,
+            ),
+            opaque=True,
+        )
+        self._stream_lineage_record = write_lineage(self.state_fn, record)
+        return self._stream_lineage_record
 
     def finalize(self, output, *, ndv=-9999, overwrite=False):
         from .operations import finalize

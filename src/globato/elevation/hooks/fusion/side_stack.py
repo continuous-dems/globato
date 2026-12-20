@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 
 """
-globato.elevation.hooks.side_stack
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+globato.hooks.sinks.side_stack
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Side-stack generation and cache management for Globato.
 
@@ -63,7 +63,6 @@ from fetchez.spatial import parse_increments
 from fetchez.entry import source_id, dataset_id
 
 from globato.utils import sha256_file as file_digest
-
 from globato.elevation.fusion import (
     FUSION_BANDS,
     FUSION_STATE_DATATYPE,
@@ -140,6 +139,7 @@ def _resolve_grid(region: Any, res: Any, crs: Any) -> dict[str, Any]:
         rasterio.transform.from_origin(gt[0], gt[3], gt[1], abs(gt[5])),
         crs,
     )
+
     result = grid.to_dict()
     result["resolution"] = list(grid.resolution)
     return result
@@ -190,6 +190,7 @@ def validate_sidestack(path, grid, digest):
             errors = fusion_state_schema_errors(src)
             if errors:
                 return False, "; ".join(errors)
+
             if tags.get(SIDESTACK_HASH_TAG) != digest:
                 return False, "cache identity mismatch"
 
@@ -387,7 +388,6 @@ def unique_source_contributions(entries):
                     "Duplicate source lacks a valid completed native side-stack receipt"
                 )
             paths.append(path)
-
         with rasterio.open(paths[0]) as a, rasterio.open(paths[1]) as b:
             if (
                 (a.crs, a.transform, a.shape, a.count, a.dtypes, a.descriptions)
@@ -398,11 +398,13 @@ def unique_source_contributions(entries):
                 raise ValueError(
                     "Conflicting grids for one native processing identity; declare distinct source partitions"
                 )
+
             for _, window in a.block_windows(1):
                 if a.read(window=window).tobytes() != b.read(window=window).tobytes():
                     raise ValueError(
                         "Conflicting statistics for one native processing identity; declare distinct source partitions"
                     )
+
         aliases = original.setdefault("_sidestack_aliases", [])
         aliases.append(
             dict(
@@ -519,7 +521,6 @@ class SideStackGenerate(FetchHook):
 
     name = "side_stack"
     meta_stage = "stream"
-    meta_stages = ("stream",)
 
     def __init__(
         self,
@@ -591,6 +592,14 @@ class SideStackGenerate(FetchHook):
         os.close(fd)
         os.remove(tmp_path)
 
+        from globato.elevation.fusion.identity import contribution_from_processing
+        from globato.elevation.fusion.lineage import (
+            make_lineage,
+            write_lineage,
+            publish_lineage,
+            remove_artifact,
+        )
+
         completed = False
         try:
             with FusionAccumulator(
@@ -612,16 +621,63 @@ class SideStackGenerate(FetchHook):
                     accumulator.add_state(state, window)
                     point_count += int(np.sum(state["count"]))
                     yield window, buff_win, data, ndv, transform
+
                 accumulator.store.update_tags(GLOBATO_POINT_COUNT=str(point_count))
 
+            processing = entry.get("_sidestack_processing_identity") or {}
+            native = processing.get("native_dataset_id")
+            contribution = contribution_from_processing(processing) if native else None
+            reference = {"role": "observations", "identity_basis": "native_processing"}
+            if native:
+                reference["native_dataset_id"] = native
+                # Persist explicit selectors, not arbitrary hook configs (which
+                # may contain credentials or transient state).
+                selectors = processing.get("selectors") or {}
+                reference["processing"] = {
+                    key: selectors[key]
+                    for key in (
+                        "module",
+                        "data_type",
+                        "source_crs",
+                        "stack_partition",
+                        "module_weight",
+                        "module_uncertainty",
+                        "entry_weight",
+                        "entry_uncertainty",
+                        "asset_sha256",
+                    )
+                    if key in selectors
+                }
+
+                if processing.get("identity_checksum"):
+                    reference["dataset_id"] = str(processing["identity_checksum"])
+                elif entry.get("url") and not str(entry["url"]).startswith("file://"):
+                    reference["dataset_id"] = dataset_id({"url": entry["url"]})
+
+            if entry.get("url"):
+                reference["source_id"] = source_id(entry)
+
+            record = make_lineage(
+                FusionGrid.from_profile(profile),
+                "side-stack",
+                [reference],
+                settings={
+                    "legacy_cache_key": digest,
+                    "cache_version": SIDESTACK_CACHE_VERSION,
+                },
+                contribution=contribution,
+                opaque=not bool(native),
+            )
+            write_lineage(tmp_path, record)
             # Concurrent misses may have produced this same cache entry.
             # Publish once so another build's copy stays stable.
             with FileLock(cache_path + ".lock"):
                 valid, _ = validate_sidestack(cache_path, grid, digest)
                 if valid and not replace_existing:
-                    os.remove(tmp_path)
+                    remove_artifact(tmp_path)
                 else:
                     os.replace(tmp_path, cache_path)
+                    publish_lineage(tmp_path, cache_path)
             completed = True
             if receipt is not None:
                 entry["_sidestack_receipt"] = {
@@ -632,9 +688,9 @@ class SideStackGenerate(FetchHook):
             logger.debug("Side-stack cached: %s", os.path.basename(cache_path))
 
         finally:
-            if not completed and os.path.exists(tmp_path):
+            if not completed:
                 try:
-                    os.remove(tmp_path)
+                    remove_artifact(tmp_path)
                 except OSError:
                     pass
 
@@ -647,6 +703,7 @@ class SideStackGenerate(FetchHook):
         for mod, entry in entries:
             if self.skip_entry and entry.get(self.skip_entry):
                 continue
+
             if self.fresh and (
                 entry.get("_sidestack_hit") or entry.get("_sidestack_path")
             ):

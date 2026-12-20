@@ -36,6 +36,7 @@ from globato.elevation.fusion import (
 )
 from globato.elevation.fusion.operations import finalize
 from globato.elevation.fusion.validation import validate_fusion_state
+from globato.elevation.fusion.lineage import remove_artifact
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +167,6 @@ class StackCombine(FetchHook):
                     identities[str(Path(record["output"]).resolve())] = record[
                         "source_id"
                     ]
-
             for path in sources:
                 if path not in identities:
                     with rasterio.open(path) as src:
@@ -179,7 +179,6 @@ class StackCombine(FetchHook):
             # New joint contexts reduce in source-identity order. Legacy recipes
             # retain their original reduction order for frozen preservation.
             sources.sort(key=lambda path: identities[path])
-
         if not sources:
             logger.info("stack_combine: no side-stack artifacts; nothing to assemble")
             return entries
@@ -215,6 +214,7 @@ class StackCombine(FetchHook):
         grid = FusionGrid(width, height, rasterio.Affine.from_gdal(*gt), self.crs)
         collection = FusionCollection(sources, grid=grid)
         collection.check_outputs((output_path, state_path), overwrite=True)
+        references = collection.lineage_inputs()
         # Stage both artifacts before publication (not a two-file transaction).
         try:
             work_output = self._temp_path(output_path)
@@ -230,7 +230,6 @@ class StackCombine(FetchHook):
                 compress="lzw" if self.compress_state else None,
                 tags={"GLOBATO_VERSION": __version__},
             )
-
             self._accumulator = accumulator
             collection.reduce_into(
                 accumulator,
@@ -240,8 +239,19 @@ class StackCombine(FetchHook):
                     or str(member.path)
                 ),
             )
-
+            settings = dict(
+                strategy=accumulator.strategy, weight_tiers=accumulator.wts.tolist()
+            )
             accumulator.close()
+            from globato.elevation.fusion.lineage import (
+                make_lineage,
+                write_lineage,
+                publish_lineage,
+            )
+
+            write_lineage(
+                work_state, make_lineage(grid, "reduce", references, settings=settings)
+            )
             finalize(
                 work_state,
                 work_output,
@@ -249,11 +259,13 @@ class StackCombine(FetchHook):
                 preserve_tags=True,
                 statistics=True,
                 tags={"VERSION": __version__},
+                source_hint=state_path,
             )
-
             self._accumulator = None
             os.replace(work_state, state_path)
+            publish_lineage(work_state, state_path)
             os.replace(work_output, output_path)
+            publish_lineage(work_output, output_path)
             self._temporary_paths.clear()
         finally:
             self.teardown()
@@ -304,8 +316,6 @@ class StackCombine(FetchHook):
             self._accumulator = None
 
         for path in self._temporary_paths:
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
+            remove_artifact(path)
+
         self._temporary_paths.clear()

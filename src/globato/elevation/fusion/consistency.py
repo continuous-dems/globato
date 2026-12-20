@@ -23,6 +23,7 @@ from rasterio.windows import Window
 from typing import Any
 
 from fetchez.utils import str2bool
+from fetchez.utils.identity import make_id
 
 from .collection import FusionCollection
 from .grid import FusionGrid
@@ -45,6 +46,16 @@ from .consistency_debug import (
     debug_profile,
     initialize_debug,
 )
+from .lineage import (
+    make_lineage,
+    write_lineage,
+    publish_lineage,
+    remove_artifact,
+    IDENTITY_TAGS,
+    write_record,
+    write_json,
+)
+
 
 logger = logging.getLogger(__name__)
 
@@ -421,6 +432,7 @@ class CollectionConsistency(ConsistencyScoring):
         The caller owns entry metadata and decides how to publish these results.
         """
         paths = [str(path) for path in collection.paths]
+        references_by_source = collection.lineage_inputs(include_groups=True)
         candidates = [
             (member.metadata, str(member.path)) for member in collection.members
         ]
@@ -450,6 +462,23 @@ class CollectionConsistency(ConsistencyScoring):
             ).encode()
         ).hexdigest()[:20]
         global_path = root / f"fusion_consistency_global_{key}.tif"
+        context = make_lineage(
+            collection.grid,
+            "consistency-context",
+            references_by_source,
+            settings=self._settings(),
+            representation="COLLECTION_CONTEXT",
+        )
+        context_path = root / f"fusion_consistency_context_{key}.json"
+        write_record(context_path, context)
+        context_ref = dict(
+            role="reference_evidence",
+            path=str(context_path.resolve()),
+            artifact_id=context["artifact_id"],
+            lineage_id=context["lineage_id"],
+            identity_basis="context_record",
+        )
+        source_refs = {ref["path"]: ref for ref in references_by_source}
 
         # Rebuild aggregate each invocation: cheap and eliminates stale reference risks.
         groups = collection.groups()
@@ -488,6 +517,31 @@ class CollectionConsistency(ConsistencyScoring):
                 # The QC identity depends on all peers, source grouping, and settings.
                 digest = hashlib.sha256((key + source_path).encode()).hexdigest()[:20]
                 qc_path = root / f"{Path(source_path).stem}_{digest}_qc.tif"
+                own = source_refs[source_path]
+                settings = dict(
+                    external_excludes="source_group",
+                    internal_excludes="source",
+                    group=group_key,
+                )
+                effective = (
+                    make_id(
+                        "globato:contribution-qc:v1",
+                        own["contribution_id"],
+                        context["artifact_id"],
+                        settings,
+                        length=32,
+                    )
+                    if own.get("contribution_id")
+                    else None
+                )
+                lineage = make_lineage(
+                    collection.grid,
+                    "consistency",
+                    [own, context_ref],
+                    settings=settings,
+                    contribution=effective,
+                )
+
                 _distinct_output(qc_path, [*paths, global_path, *group_paths.values()])
                 populated = adjusted_cells = removed_cells = 0
                 internal_counts = {
@@ -561,6 +615,10 @@ class CollectionConsistency(ConsistencyScoring):
                         )
                         tags.pop("GLOBATO_SIDESTACK_HASH", None)
                         tags.pop("GLOBATO_SIDESTACK_IDENTITY", None)
+
+                        for identity_tag in IDENTITY_TAGS:
+                            tags.pop(identity_tag, None)
+
                         compression = (
                             src.compression.value.lower() if src.compression else None
                         )
@@ -628,20 +686,21 @@ class CollectionConsistency(ConsistencyScoring):
                                 removed_cells += int(np.count_nonzero(removed))
                                 dst.write(FusionState(filtered), window)
 
+                    write_lineage(staging, lineage)
                     os.replace(staging, qc_path)
+                    publish_lineage(staging, qc_path)
                     if debug_this:
                         os.replace(debug_staging, debug_path)
 
                 finally:
-                    if os.path.exists(staging):
-                        os.unlink(staging)
+                    remove_artifact(staging)
 
                     if debug_this:
                         if debug_staging and os.path.exists(debug_staging):
                             os.unlink(debug_staging)
 
                 if adjusted_cells == 0 and self.reuse_unchanged:
-                    qc_path.unlink(missing_ok=True)
+                    remove_artifact(qc_path)
                     published_path = source_path
                 else:
                     published_path = str(qc_path)
@@ -661,6 +720,10 @@ class CollectionConsistency(ConsistencyScoring):
                     "path": published_path,
                     "debug_path": str(debug_path) if debug_this else None,
                     "metrics": qc_metrics,
+                    "lineage": {
+                        "operation": lineage,
+                        "reused_input": published_path == source_path,
+                    },
                 }
                 logger.info(
                     "QC %s [%s]: adjusted=%d removed=%d of %d cells; "
@@ -674,4 +737,17 @@ class CollectionConsistency(ConsistencyScoring):
                     internal_counts["internal_adjusted"],
                     internal_counts["external_protected"],
                 )
+
+        report = root / f"fusion_consistency_results_{key}.json"
+        for result in results.values():
+            result["lineage"]["report_path"] = str(report.resolve())
+
+        write_json(
+            report,
+            {
+                "schema": "globato.fusion.consistency-results/v1",
+                "context": str(context_path.resolve()),
+                "results": results,
+            },
+        )
         return results

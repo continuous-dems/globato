@@ -1,4 +1,9 @@
-"""Bounded-memory operations on persisted FusionStates."""
+"""
+globato.elevation.fusion.operations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Bounded-memory operations on persisted FusionStates.
+"""
 
 from contextlib import ExitStack
 from pathlib import Path
@@ -10,6 +15,14 @@ import rasterio
 from rasterio.enums import ColorInterp
 
 from .grid import FusionGrid
+from .lineage import (
+    input_reference,
+    make_lineage,
+    write_lineage,
+    read_lineage,
+    lineage_path,
+    IDENTITY_TAGS,
+)
 from .schema import FUSION_STATE_BANDS, FINALIZED_FUSION_BANDS, FUSION_STATE_VERSION
 from .storage import FusionStore, staged_output
 from .state import FusionState, FinalizedFusion, finalize_block
@@ -20,6 +33,7 @@ from .validation import (
     finalized_numerical_errors,
 )
 from .schema import FUSION_STATE_DATATYPE, FINALIZED_FUSION_STORAGE_TAG
+from .accumulator import FusionAccumulator
 
 
 def _distinct_output(output, inputs):
@@ -35,6 +49,9 @@ def initialize(path, grid, *, sparse=True, overwrite=False):
     with staged_output(path, overwrite=overwrite) as tmp:
         with FusionStore.create(tmp, grid, sparse=sparse, overwrite=True):
             pass
+
+        write_lineage(tmp, make_lineage(grid, "initialize", opaque=True))
+
     return Path(path)
 
 
@@ -46,6 +63,7 @@ def _input_budget(max_open):
             or max_open < 1
         ):
             raise ValueError("max_open must be a positive integer")
+
     # Cap active handles, not total inputs. Reserve room for GDAL sidecars,
     # output, other process activity and multiple descriptors per dataset.
     budget = 32
@@ -58,9 +76,11 @@ def _input_budget(max_open):
                 used = len(os.listdir("/proc/self/fd"))
             except OSError:
                 used = 16
+
             budget = max(1, min(budget, (soft - used - 8) // 3))
     except (ImportError, OSError, ValueError):
         pass
+
     return min(budget, max_open) if max_open is not None else budget
 
 
@@ -69,23 +89,33 @@ def _ordered_inputs(inputs, output, max_open):
     paths = [Path(p).resolve() for p in inputs]
     if not paths:
         raise ValueError("At least one input is required")
+
     seen = set()
     for path in paths:
         info = path.stat()
         key = (info.st_dev, info.st_ino)
         if key in seen:
             raise ValueError("Duplicate input artifact")
+
         seen.add(key)
+
     _distinct_output(output, paths)
     budget = _input_budget(max_open)
     with FusionStore.open(paths[0]) as first:
         grid = first.grid
+
     return paths, grid, budget
 
 
 def combine(inputs, output, *, overwrite=False, max_open=None):
     """Add disjoint inputs in order using a bounded FIFO batch of readers."""
     paths, grid, budget = _ordered_inputs(inputs, output, max_open)
+    references = [input_reference(p) for p in paths]
+    for key in ("artifact_id", "contribution_id"):
+        known = [ref[key] for ref in references if ref.get(key)]
+        if len(set(known)) != len(known):
+            raise ValueError(f"Repeated declared {key}; explicit resolution required")
+
     with staged_output(output, overwrite=overwrite) as tmp:
         with FusionStore.create(
             tmp,
@@ -106,20 +136,30 @@ def combine(inputs, output, *, overwrite=False, max_open=None):
                         else:
                             state = dst.read(window)
                             remaining = sources
+
                         for src in remaining:
                             state.data += src.read(window).data
+
                         # Always write later batches, including cancellations to zero.
                         if offset or np.any(state.data):
                             dst.write(state, window)
+
+        write_lineage(tmp, make_lineage(grid, "combine", references))
     return Path(output)
 
 
 def accumulate(
-    chunks, output, grid, *, overwrite=False, source_weight=1.0, source_uncertainty=0.0
+    chunks,
+    output,
+    grid,
+    *,
+    overwrite=False,
+    source_weight=1.0,
+    source_uncertainty=0.0,
+    lineage_inputs=None,
+    lineage_settings=None,
 ):
     """Persist additive observations from a stream of structured point chunks."""
-    from .accumulator import FusionAccumulator
-
     with staged_output(output, overwrite=overwrite) as tmp:
         with FusionAccumulator(grid, tmp, overwrite=True) as accumulator:
             for points in chunks:
@@ -128,6 +168,22 @@ def accumulate(
                     source_weight=source_weight,
                     source_uncertainty=source_uncertainty,
                 )
+
+        write_lineage(
+            tmp,
+            make_lineage(
+                grid,
+                "accumulate",
+                lineage_inputs or (),
+                settings={
+                    **(lineage_settings or {}),
+                    "source_weight": float(source_weight),
+                    "source_uncertainty": float(source_uncertainty),
+                },
+                opaque=lineage_inputs is None,
+            ),
+        )
+
     return Path(output)
 
 
@@ -162,6 +218,7 @@ def finalize(
     preserve_tags=False,
     statistics=False,
     tags=None,
+    source_hint=None,
 ):
     """Write the existing seven-band float32 MultiStack representation."""
     _distinct_output(output, [source])
@@ -198,6 +255,9 @@ def finalize(
                 or not k.startswith(("GLOBATO_SIDESTACK", "GLOBATO_QC", "STATISTICS_"))
             }
             output_tags.update(tags or {})
+            for key in IDENTITY_TAGS:
+                output_tags.pop(key, None)
+
             dst.update_tags(**output_tags)
             dst.update_tags(
                 GLOBATO_DATATYPE=FINALIZED_FUSION_STORAGE_TAG,
@@ -228,6 +288,26 @@ def finalize(
                         DESCRIPTION=FINALIZED_FUSION_BANDS[index - 1],
                         **band_tags,
                     )
+
+        reference = input_reference(source)
+        if source_hint is not None:
+            reference["path"] = str(Path(source_hint).resolve())
+
+        write_lineage(
+            tmp,
+            make_lineage(
+                src.grid,
+                "finalize",
+                [reference],
+                settings={
+                    "nodata": "nan" if np.isnan(ndv) else float(ndv),
+                    "dtype": "float32",
+                },
+                representation=FINALIZED_FUSION_STORAGE_TAG,
+                contribution=reference.get("contribution_id"),
+            ),
+        )
+
     return Path(output)
 
 
@@ -249,9 +329,24 @@ def inspect(path, *, stats=False):
             datatype=datatype or "unknown",
             storage_datatype=src.tags().get("GLOBATO_DATATYPE"),
         )
+        result["identity"] = {
+            key: src.tags().get(key) for key in IDENTITY_TAGS if src.tags().get(key)
+        }
+        if lineage_path(Path(path).resolve()).exists():
+            try:
+                read_lineage(path)
+                result["identity_status"] = "manifest_bound"
+            except (ValueError, OSError, rasterio.errors.RasterioError) as exc:
+                result["identity_status"] = "invalid"
+                result["lineage_error"] = str(exc)
+
+        else:
+            result["identity_status"] = "unbound" if result["identity"] else "legacy"
+
         if stats:
             if result["schema_errors"]:
                 raise ValueError("; ".join(result["schema_errors"]))
+
             occupied = valid = 0
             count = 0.0
             zmin, zmax = np.inf, -np.inf
@@ -265,10 +360,12 @@ def inspect(path, *, stats=False):
                 else:
                     final = FinalizedFusion.from_dataset(src, window)
                     count += float(np.sum(final.count[final.valid]))
+
                 valid += int(np.count_nonzero(final.valid))
                 z = final.z[final.valid & np.isfinite(final.z)]
                 if z.size:
                     zmin, zmax = min(zmin, float(z.min())), max(zmax, float(z.max()))
+
             result["statistics"] = dict(
                 occupied_cells=occupied if accumulated else None,
                 valid_cells=valid,
@@ -280,19 +377,25 @@ def inspect(path, *, stats=False):
     return result
 
 
-def validate(paths, *, deep=False):
+def validate(paths, *, deep=False, lineage=False):
     paths = list(paths)
     if not paths:
         raise ValueError("At least one input is required")
+
     grid = None
     for path in paths:
+        if lineage:
+            read_lineage(path)
+
         with rasterio.open(path) as src:
             errors = fusion_schema_errors(src)
             actual = FusionGrid.from_dataset(src)
             if grid is not None:
                 errors.extend(grid.compatibility_errors(actual))
+
             if errors:
                 raise ValueError(f"{path}: " + "; ".join(errors))
+
             grid = actual
             if deep:
                 for _, window in src.block_windows(1):
@@ -301,6 +404,7 @@ def validate(paths, *, deep=False):
                     else:
                         final = FinalizedFusion.from_dataset(src, window)
                         errors = finalized_numerical_errors(final)
+
                     if errors:
                         raise ValueError(f"{path}, {window}: " + "; ".join(errors))
 
@@ -309,6 +413,7 @@ def compare(left, right, *, rtol=0.0, atol=0.0):
     """Compare all seven statistics, plus observed and valid coverage."""
     if not all(np.isfinite(v) and v >= 0 for v in (rtol, atol)):
         raise ValueError("Tolerances must be finite and nonnegative")
+
     n = len(FUSION_STATE_BANDS)
     maxima = np.zeros(n)
     squared = np.zeros(n)
@@ -320,6 +425,7 @@ def compare(left, right, *, rtol=0.0, atol=0.0):
             finite = np.isfinite(x.data) & np.isfinite(y.data)
             with np.errstate(invalid="ignore", over="ignore"):
                 diff = np.where(finite, x.data - y.data, np.inf)
+
             maxima = np.maximum(maxima, np.max(np.abs(diff), axis=(1, 2)))
             squared += np.sum(np.square(diff), axis=(1, 2))
             mismatches += np.count_nonzero(
