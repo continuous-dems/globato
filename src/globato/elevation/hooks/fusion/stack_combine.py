@@ -23,6 +23,7 @@ from pathlib import Path
 
 import rasterio
 
+from fetchez.core import FetchCancelled
 from fetchez.hooks import FetchHook
 from fetchez.spatial import parse_increments
 from fetchez.utils import str2bool
@@ -44,6 +45,7 @@ from globato.elevation.fusion.lineage import (
     publish_lineage,
     remove_artifact,
 )
+from globato.elevation.fusion.recovery import forget_checkpoint
 from globato.elevation.provenance import (
     GenerationTracker,
     publish_tracker,
@@ -51,6 +53,7 @@ from globato.elevation.provenance import (
 )
 from globato.elevation.provenance.collection import member_key, member_details
 from globato.elevation.provenance.metadata import source_tags
+
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +193,7 @@ class StackCombine(FetchHook):
                 if path not in identities:
                     with rasterio.open(path) as src:
                         tags = src.tags()
+
                     identities[path] = (
                         (tags.get("GLOBATO_SOURCE_ID") or "")
                         + "|"
@@ -245,6 +249,7 @@ class StackCombine(FetchHook):
             else None
         )
         tracker = tracker_workspace = None
+
         if provenance_path is not None:
             require_writable_output(provenance_path)
             if provenance_path.exists():
@@ -262,8 +267,10 @@ class StackCombine(FetchHook):
         try:
             work_output = self._temp_path(output_path)
             self._temporary_paths.append(work_output)
+
             work_state = self._temp_path(state_path)
             self._temporary_paths.append(work_state)
+
             if provenance_path is not None:
                 tracker_workspace = ArtifactWorkspace(prefix="stack-provenance-")
                 tracker_workspace.__enter__()
@@ -272,7 +279,6 @@ class StackCombine(FetchHook):
                     tracker_workspace.path / "generations",
                     storage=self.provenance_storage,
                 )
-
             accumulator = FusionAccumulator(
                 grid,
                 work_state,
@@ -284,19 +290,25 @@ class StackCombine(FetchHook):
                 observer=tracker,
             )
             self._accumulator = accumulator
+
+            def check_cancelled():
+                if getattr(getattr(self, "context", None), "cancelled", False):
+                    raise FetchCancelled("Stack combination cancelled")
+
             collection.reduce_into(
                 accumulator,
+                check_cancelled=check_cancelled,
                 registration_key=lambda member, tags: (
                     tags.get("GLOBATO_QC_HASH")
                     or tags.get("GLOBATO_SIDESTACK_HASH")
                     or str(member.path)
                 ),
             )
+            check_cancelled()
             settings = dict(
                 strategy=accumulator.strategy, weight_tiers=accumulator.wts.tolist()
             )
             accumulator.close()
-
             write_lineage(
                 work_state, make_lineage(grid, "reduce", references, settings=settings)
             )
@@ -311,14 +323,13 @@ class StackCombine(FetchHook):
             )
             self._accumulator = None
             if getattr(getattr(self, "context", None), "cancelled", False):
-                from fetchez.core import FetchCancelled
-
                 raise FetchCancelled("Stack combination cancelled")
 
             os.replace(work_state, state_path)
             publish_lineage(work_state, state_path)
             os.replace(work_output, output_path)
             publish_lineage(work_output, output_path)
+            forget_checkpoint(state_path)
             self._temporary_paths.clear()
             if tracker is not None:
                 by_path = {
@@ -334,7 +345,9 @@ class StackCombine(FetchHook):
                     if str(member.path) in by_path:
                         mod, entry = by_path[str(member.path)]
                         item["tags"].update(source_tags(mod, entry))
+
                     details[member_key(member)] = item
+
                 publish_tracker(
                     tracker,
                     provenance_path,

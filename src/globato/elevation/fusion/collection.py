@@ -16,6 +16,7 @@ from contextlib import ExitStack, contextmanager
 from .storage import FusionStore, staged_output
 from .operations import _distinct_output, _input_budget, combine
 from .accumulator import FusionAccumulator
+from .recovery import require_completed_state
 from .lineage import (
     input_reference,
     make_lineage,
@@ -90,10 +91,12 @@ class FusionCollection:
 
                 continue
 
+            require_completed_state(member.path)
             stat = member.path.stat()
             inode = (stat.st_dev, stat.st_ino)
             if inode in inodes:
                 raise ValueError(f"Duplicate hard-linked contribution: {member.path}")
+
             try:
                 with FusionStore.open(member.path, grid=grid) as store:
                     if grid is None:
@@ -135,6 +138,7 @@ class FusionCollection:
                                     values[attr] = observations[0].get(attr)
 
                     member = replace(member, **values)
+
             except ValueError as exc:
                 raise ValueError(
                     f"Incompatible FusionState artifact {member.path}: {exc}"
@@ -153,7 +157,6 @@ class FusionCollection:
             inodes.add(inode)
             seen[member.path] = member
             members.append(member)
-
         if not members:
             raise ValueError("At least one contribution is required")
 
@@ -210,6 +213,7 @@ class FusionCollection:
     def lineage_inputs(self, *, role="observations", include_groups=False):
         refs = []
         for member in self.members:
+            require_completed_state(member.path)
             ref = input_reference(member.path, role=role)
             if (
                 member.path in self._bound_paths
@@ -259,12 +263,19 @@ class FusionCollection:
 
         return Path(output)
 
-    def reduce_into(self, accumulator, *, max_open=None, registration_key=None):
+    def reduce_into(
+        self, accumulator, *, max_open=None, registration_key=None, check_cancelled=None
+    ):
         """Apply policy in member order with bounded input handles.
 
         Caller owns the working accumulator and publication. Each artifact is
         a complete contribution; windows do not overlap within an artifact.
         """
+        if accumulator.resumed_existing:
+            raise ValueError(
+                "Collection reduction requires a fresh accumulator; rebuild from completed contributions"
+            )
+
         errors = self.grid.compatibility_errors(accumulator.grid)
         if errors:
             raise ValueError("; ".join(errors))
@@ -279,9 +290,15 @@ class FusionCollection:
                 raise ValueError("Conflicting provenance membership keys")
 
         try:
-            with accumulator.lock:
+            with accumulator.mutation():
                 for offset in range(0, len(self.members), budget):
+                    if check_cancelled is not None:
+                        check_cancelled()
+
                     batch = self.members[offset : offset + budget]
+                    for member in batch:
+                        require_completed_state(member.path)
+
                     with ExitStack() as stack:
                         readers = [
                             stack.enter_context(
@@ -290,6 +307,9 @@ class FusionCollection:
                             for m in batch
                         ]
                         for window in accumulator.store.windows():
+                            if check_cancelled is not None:
+                                check_cancelled()
+
                             current = accumulator.store.read(window)
                             changed = False
                             for member, reader in zip(batch, readers):
@@ -308,13 +328,16 @@ class FusionCollection:
                             if changed:
                                 accumulator.store.write(current, window)
 
+                        if check_cancelled is not None:
+                            check_cancelled()
+
                         if registration_key is not None:
                             for member, reader in zip(batch, readers):
                                 accumulator.mark_registered(
                                     registration_key(member, reader.tags)
                                 )
-
         except BaseException:
+            accumulator.update_failed = True
             if accumulator.observer is not None:
                 accumulator.observer_failed = True
 
@@ -366,6 +389,7 @@ class FusionCollection:
         for path in self.paths:
             stat = path.stat()
             occupied_inodes.add((stat.st_dev, stat.st_ino))
+
         for output in outputs:
             path = Path(output)
             canonical = path.resolve()
@@ -433,7 +457,6 @@ class FusionCollection:
             yield CollectionReferences(
                 Path(global_output), MappingProxyType(group_paths)
             )
-
         finally:
             if not keep:
                 for path in reversed(created):

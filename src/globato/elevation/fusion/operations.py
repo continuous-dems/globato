@@ -25,6 +25,7 @@ from .lineage import (
 )
 from .schema import FUSION_STATE_BANDS, FINALIZED_FUSION_BANDS, FUSION_STATE_VERSION
 from .storage import FusionStore, staged_output
+from .recovery import checkpoint_status, require_completed_state
 from .state import FusionState, FinalizedFusion, finalize_block
 from .validation import (
     fusion_schema_errors,
@@ -33,7 +34,6 @@ from .validation import (
     finalized_numerical_errors,
 )
 from .schema import FUSION_STATE_DATATYPE, FINALIZED_FUSION_STORAGE_TAG
-from .accumulator import FusionAccumulator
 
 
 def _distinct_output(output, inputs):
@@ -76,8 +76,8 @@ def _input_budget(max_open):
                 used = len(os.listdir("/proc/self/fd"))
             except OSError:
                 used = 16
-
             budget = max(1, min(budget, (soft - used - 8) // 3))
+
     except (ImportError, OSError, ValueError):
         pass
 
@@ -92,6 +92,7 @@ def _ordered_inputs(inputs, output, max_open):
 
     seen = set()
     for path in paths:
+        require_completed_state(path)
         info = path.stat()
         key = (info.st_dev, info.st_ino)
         if key in seen:
@@ -145,6 +146,7 @@ def combine(inputs, output, *, overwrite=False, max_open=None):
                             dst.write(state, window)
 
         write_lineage(tmp, make_lineage(grid, "combine", references))
+
     return Path(output)
 
 
@@ -160,6 +162,8 @@ def accumulate(
     lineage_settings=None,
 ):
     """Persist additive observations from a stream of structured point chunks."""
+    from .accumulator import FusionAccumulator
+
     with staged_output(output, overwrite=overwrite) as tmp:
         with FusionAccumulator(grid, tmp, overwrite=True) as accumulator:
             for points in chunks:
@@ -219,9 +223,13 @@ def finalize(
     statistics=False,
     tags=None,
     source_hint=None,
+    allow_working=False,
 ):
     """Write the existing seven-band float32 MultiStack representation."""
     _distinct_output(output, [source])
+    if not allow_working:
+        require_completed_state(source)
+
     with (
         FusionStore.open(source) as src,
         staged_output(output, overwrite=overwrite) as tmp,
@@ -288,7 +296,6 @@ def finalize(
                         DESCRIPTION=FINALIZED_FUSION_BANDS[index - 1],
                         **band_tags,
                     )
-
         reference = input_reference(source)
         if source_hint is not None:
             reference["path"] = str(Path(source_hint).resolve())
@@ -329,6 +336,7 @@ def inspect(path, *, stats=False):
             datatype=datatype or "unknown",
             storage_datatype=src.tags().get("GLOBATO_DATATYPE"),
         )
+        result["checkpoint_status"] = checkpoint_status(path)
         result["identity"] = {
             key: src.tags().get(key) for key in IDENTITY_TAGS if src.tags().get(key)
         }
@@ -339,14 +347,12 @@ def inspect(path, *, stats=False):
             except (ValueError, OSError, rasterio.errors.RasterioError) as exc:
                 result["identity_status"] = "invalid"
                 result["lineage_error"] = str(exc)
-
         else:
             result["identity_status"] = "unbound" if result["identity"] else "legacy"
 
         if stats:
             if result["schema_errors"]:
                 raise ValueError("; ".join(result["schema_errors"]))
-
             occupied = valid = 0
             count = 0.0
             zmin, zmax = np.inf, -np.inf
@@ -360,7 +366,6 @@ def inspect(path, *, stats=False):
                 else:
                     final = FinalizedFusion.from_dataset(src, window)
                     count += float(np.sum(final.count[final.valid]))
-
                 valid += int(np.count_nonzero(final.valid))
                 z = final.z[final.valid & np.isfinite(final.z)]
                 if z.size:
@@ -386,7 +391,6 @@ def validate(paths, *, deep=False, lineage=False):
     for path in paths:
         if lineage:
             read_lineage(path)
-
         with rasterio.open(path) as src:
             errors = fusion_schema_errors(src)
             actual = FusionGrid.from_dataset(src)

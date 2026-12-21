@@ -24,6 +24,7 @@ from .operations import (
     validate,
 )
 from .accumulator import FusionAccumulator
+from .recovery import checkpoint_path, checkpoint_status, verify_checkpoint
 from .collection import FusionCollection, FusionContribution, CollectionReferences
 from .consistency import CollectionConsistency
 from .quality import support_factor, consistency_factor, finalized_quality_factor
@@ -81,6 +82,9 @@ __all__ = [
     "write_lineage",
     "lineage_path",
     "FusionAccumulator",
+    "checkpoint_path",
+    "checkpoint_status",
+    "verify_checkpoint",
     "FusionCollection",
     "FusionContribution",
     "CollectionReferences",

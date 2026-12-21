@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## ADDED
+* Introduce verified FusionState completion checkpoints using Fetchez artifact receipts.
+* Add persistent working-state tracking, writer locking and explicit accumulator completion.
+* Add `globato fusion validate --checkpoint` and lifecycle status inspection.
 * Integrate Fetchez ArtifactCatalog, ArtifactCache and ArtifactReceipt into elevation processing.
 * Support optional managed side-stack cache bundles with immutable generations, lineage companions and integrity verification.
 * Add persistent completion receipts for fresh side-stack generation.
@@ -44,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `stack_qc_review` hook: optional HTML review (before/after hillshades) of Stack QC results, written after the final DEM; recipes and `globato build` add it with fetchez's `ensure-hook` modifier.
 
 ### CHANGED
+* Harden MultiStack resume, source registration and cancellation handling.
+* Reject incomplete FusionStates during collection processing and completed artifact publication.
+* Preserve contribution lineage across verified resumed accumulation.
+* Require rebuilding interrupted states instead of silently reusing partially accumulated observations.
 * Publish completed fusion, consistency QC and provenance artifacts through the Fetchez execution catalog.
 * Consolidate temporary elevation workspaces using Fetchez artifact utilities.
 * Preserve legacy cache compatibility while introducing managed cache generation.
