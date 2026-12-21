@@ -12,6 +12,7 @@ import logging
 import os
 import tempfile
 import threading
+from pathlib import Path
 
 import numpy as np
 import rasterio
@@ -75,11 +76,9 @@ class MultiStackAccumulator(FusionAccumulator):
         self.xcount, self.ycount, self.dst_gt = self.region.geo_transform(
             x_inc=self.x_inc, y_inc=self.y_inc, node="grid"
         )
-
         self.transform = rasterio.transform.from_origin(
             self.dst_gt[0], self.dst_gt[3], self.dst_gt[1], abs(self.dst_gt[5])
         )
-
         grid = FusionGrid(self.xcount, self.ycount, self.transform, crs)
         self._persistent_state = state_fn is not None
         if state_fn is None:
@@ -91,6 +90,7 @@ class MultiStackAccumulator(FusionAccumulator):
             )
             os.close(fd)
             os.unlink(state_fn)
+
         os.makedirs(os.path.dirname(os.path.abspath(state_fn)), exist_ok=True)
         super().__init__(
             grid,
@@ -109,9 +109,9 @@ class MultiStackAccumulator(FusionAccumulator):
         return FusionState(data).to_mapping()
 
     def finalize(self, ndv=-9999, *, statistics=True):
-        self.record_stream_lineage()
         from globato.elevation.fusion.operations import finalize
 
+        self.record_stream_lineage()
         finalize(
             self.state_fn,
             self.output_fn,
@@ -152,6 +152,8 @@ class MultiStackHook(FetchHook):
         state=None,
         resume=True,
         compress_state=True,
+        provenance_dir=None,
+        provenance_storage="disk",
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -176,6 +178,14 @@ class MultiStackHook(FetchHook):
         self.resume = str2bool(resume)
         self.compress_state = str2bool(compress_state)
         self._accumulator = None
+        self.provenance_dir = provenance_dir
+        self.provenance_storage = provenance_storage
+        self._tracker = self._tracker_workspace = self._provenance_path = None
+        self._tracked_entries = []
+        self._pending_streams = set()
+        self._tracking_metadata = {}
+        if self.provenance_dir and self.resume:
+            raise ValueError("Live provenance tracking requires resume=False")
 
     def create_accumulator(
         self,
@@ -220,9 +230,46 @@ class MultiStackHook(FetchHook):
     def _init_accumulator(self, region):
         with INIT_LOCK:
             if self._accumulator is None:
+                if self.provenance_dir:
+                    path = Path(self.provenance_dir)
+                    suffix = region.format("fn")
+                    if suffix not in path.stem:
+                        path = path.with_name(f"{path.stem}_{suffix}{path.suffix}")
+
+                    self._provenance_path = path.resolve()
+                    if self._provenance_path.exists():
+                        raise FileExistsError(self._provenance_path)
+
+                    if any(
+                        path
+                        and Path(path).resolve().is_relative_to(self._provenance_path)
+                        for path in (self.output, self.state)
+                    ):
+                        raise ValueError(
+                            "Numerical outputs must differ from provenance directory"
+                        )
+
                 self._accumulator = self.create_accumulator(
                     region, output=self.output, state=self.state, resume=self.resume
                 )
+                if self._provenance_path is not None:
+                    from globato.elevation.provenance import GenerationTracker
+
+                    self._tracker_workspace = tempfile.TemporaryDirectory(
+                        prefix="multi-stack-provenance-"
+                    )
+                    try:
+                        self._tracker = GenerationTracker(
+                            self._accumulator.grid,
+                            Path(self._tracker_workspace.name) / "generations",
+                            storage=self.provenance_storage,
+                        )
+                        self._accumulator.observer = self._tracker
+                    except BaseException:
+                        self._accumulator.close()
+                        self._accumulator = None
+                        self._tracker_workspace.cleanup()
+                        raise
 
     @staticmethod
     def _dataset_id(entry, module_weight=1.0):
@@ -303,10 +350,22 @@ class MultiStackHook(FetchHook):
                 entry.pop("raster_stream", None)
 
             elif self.has_stream(entry):
+                stream_token = None
+                if self._tracker is not None:
+                    from globato.elevation.provenance.metadata import source_tags
+
+                    stream_token = object()
+                    self._pending_streams.add(stream_token)
+                    self._tracked_entries.append(entry)
+                    self._tracking_metadata[dataset_id] = dict(
+                        description=Path(entry.get("dst_fn") or dataset_id).stem,
+                        tags=source_tags(mod, entry),
+                    )
                 entry["stream"] = self._intercept(
                     entry.get("stream"),
                     dataset_id,
                     self._lineage_reference(mod, entry, dataset_id),
+                    stream_token=stream_token,
                 )
 
             entry.setdefault("artifacts", {})[self.name] = self.output
@@ -342,7 +401,9 @@ class MultiStackHook(FetchHook):
 
         return reference
 
-    def _intercept(self, stream, dataset_id, lineage_reference=None):
+    def _intercept(
+        self, stream, dataset_id, lineage_reference=None, *, stream_token=None
+    ):
         """Feed point or FusionState chunks into the accumulator and pass through."""
 
         count = 0
@@ -457,6 +518,8 @@ class MultiStackHook(FetchHook):
             self._accumulator.mark_registered(
                 dataset_id, lineage_reference=lineage_reference
             )
+        if stream_token is not None:
+            self._pending_streams.discard(stream_token)
 
     def teardown(self):
         if self._accumulator is None:
@@ -467,7 +530,28 @@ class MultiStackHook(FetchHook):
         accumulator = self._accumulator
 
         try:
+            if self._tracker is not None and self._pending_streams:
+                raise ValueError("Cannot publish provenance for incomplete streams")
+
             accumulator.finalize()
+            if self._tracker is not None:
+                from globato.elevation.provenance import publish_tracker
+
+                publish_tracker(
+                    self._tracker,
+                    self._provenance_path,
+                    accumulator.state_fn,
+                    inputs=accumulator.completed_inputs,
+                    metadata=self._tracking_metadata,
+                )
+                for entry in self._tracked_entries:
+                    entry.setdefault("artifacts", {})["spatial-provenance"] = str(
+                        self._provenance_path / "manifest.json"
+                    )
         finally:
             accumulator.close()
             self._accumulator = None
+            if self._tracker_workspace is not None:
+                self._tracker_workspace.cleanup()
+
+            self._tracker = self._tracker_workspace = None

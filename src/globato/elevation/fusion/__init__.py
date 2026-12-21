@@ -27,7 +27,7 @@ from .accumulator import FusionAccumulator
 from .collection import FusionCollection, FusionContribution, CollectionReferences
 from .consistency import CollectionConsistency
 from .quality import support_factor, consistency_factor, finalized_quality_factor
-from .reduction import FusionReduction, StackUpdate, VALID_STRATEGIES
+from .reduction import FusionReduction, StackUpdate, ReductionEvent, VALID_STRATEGIES
 from .pixels import PointPixels, PreparedPoints
 from .schema import (
     FINALIZED_FUSION_BAND_INDEX,
@@ -90,6 +90,7 @@ __all__ = [
     "finalized_quality_factor",
     "FusionReduction",
     "StackUpdate",
+    "ReductionEvent",
     "VALID_STRATEGIES",
     "PointPixels",
     "PreparedPoints",

@@ -389,6 +389,14 @@ def accumulate_cmd(
 @fusion_group.command("reduce", cls=FetchezMainCommand)
 @click.argument("inputs", nargs=-1, required=True, type=INPUT)
 @click.option(
+    "--provenance-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    help="Record actual reducer decisions into a fresh mask bundle.",
+)
+@click.option(
+    "--provenance-storage", type=click.Choice(["disk", "memory"]), default="disk"
+)
+@click.option(
     "--strategy",
     type=click.Choice(sorted(fusion.VALID_STRATEGIES)),
     default="mixed",
@@ -399,10 +407,32 @@ def accumulate_cmd(
 @click.option("-o", "--output", required=True, type=OUTPUT)
 @click.option("--overwrite", is_flag=True)
 @command_errors
-def reduce_cmd(inputs, strategy, weight_threshold, max_open, output, overwrite):
+def reduce_cmd(
+    inputs,
+    provenance_dir,
+    provenance_storage,
+    strategy,
+    weight_threshold,
+    max_open,
+    output,
+    overwrite,
+):
     """Reduce whole FusionState contributions in supplied order."""
-    click.echo(
-        fusion.reduce(
+    if provenance_dir is not None:
+        from globato.elevation.provenance import reduce_with_provenance
+
+        result = reduce_with_provenance(
+            fusion.FusionCollection(inputs),
+            output,
+            provenance_dir,
+            strategy=strategy,
+            weight_threshold=weight_threshold,
+            max_open=max_open,
+            overwrite=overwrite,
+            storage=provenance_storage,
+        )
+    else:
+        result = fusion.reduce(
             inputs,
             output,
             strategy=strategy,
@@ -410,7 +440,7 @@ def reduce_cmd(inputs, strategy, weight_threshold, max_open, output, overwrite):
             max_open=max_open,
             overwrite=overwrite,
         )
-    )
+    click.echo(result)
 
 
 def _collection_from_cli(inputs, manifest, group_by):
