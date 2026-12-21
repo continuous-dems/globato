@@ -170,11 +170,13 @@ class FusionConsistency(CollectionConsistency, FetchHook):
             path = (entry.get("artifacts") or {}).get(self.source_artifact)
             if not path:
                 continue
+
             path = str(Path(path).resolve())
             if not Path(path).is_file():
                 raise FileNotFoundError(
                     f"QC source artifact is not materialized: {path}"
                 )
+
             group = _group_key(entry, path, self.group_by)
             associated = duplicates.setdefault(path, [])
             if not associated:

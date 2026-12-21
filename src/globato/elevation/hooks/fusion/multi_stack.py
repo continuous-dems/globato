@@ -20,8 +20,12 @@ import rasterio
 from fetchez.hooks import FetchHook
 from fetchez.spatial import Region, parse_increment_pair
 from fetchez.utils import BOLD, CYAN, colorize, format_dataset_id, str2bool
+from fetchez.artifacts import ArtifactWorkspace
+from fetchez.entry import dataset_id as native_dataset_id, source_id
 
 from globato import __version__
+from globato.elevation.provenance import GenerationTracker, publish_tracker
+from globato.elevation.artifacts import publish_artifact
 from globato.elevation.fusion import (
     FusionGrid,
     FusionState,
@@ -109,9 +113,9 @@ class MultiStackAccumulator(FusionAccumulator):
         return FusionState(data).to_mapping()
 
     def finalize(self, ndv=-9999, *, statistics=True):
+        self.record_stream_lineage()
         from globato.elevation.fusion.operations import finalize
 
-        self.record_stream_lineage()
         finalize(
             self.state_fn,
             self.output_fn,
@@ -253,22 +257,21 @@ class MultiStackHook(FetchHook):
                     region, output=self.output, state=self.state, resume=self.resume
                 )
                 if self._provenance_path is not None:
-                    from globato.elevation.provenance import GenerationTracker
-
-                    self._tracker_workspace = tempfile.TemporaryDirectory(
+                    self._tracker_workspace = ArtifactWorkspace(
                         prefix="multi-stack-provenance-"
                     )
                     try:
+                        self._tracker_workspace.__enter__()
                         self._tracker = GenerationTracker(
                             self._accumulator.grid,
-                            Path(self._tracker_workspace.name) / "generations",
+                            self._tracker_workspace.path / "generations",
                             storage=self.provenance_storage,
                         )
                         self._accumulator.observer = self._tracker
                     except BaseException:
                         self._accumulator.close()
                         self._accumulator = None
-                        self._tracker_workspace.cleanup()
+                        self._tracker_workspace.__exit__(None, None, None)
                         raise
 
     @staticmethod
@@ -305,6 +308,7 @@ class MultiStackHook(FetchHook):
             dataset_id += "|contribution=" + json.dumps(
                 contribution, sort_keys=True, separators=(",", ":"), default=str
             )
+
         return dataset_id
 
     @staticmethod
@@ -350,17 +354,17 @@ class MultiStackHook(FetchHook):
                 entry.pop("raster_stream", None)
 
             elif self.has_stream(entry):
-                stream_token = None
+                stream_token = object()
+                self._pending_streams.add(stream_token)
                 if self._tracker is not None:
                     from globato.elevation.provenance.metadata import source_tags
 
-                    stream_token = object()
-                    self._pending_streams.add(stream_token)
                     self._tracked_entries.append(entry)
                     self._tracking_metadata[dataset_id] = dict(
                         description=Path(entry.get("dst_fn") or dataset_id).stem,
                         tags=source_tags(mod, entry),
                     )
+
                 entry["stream"] = self._intercept(
                     entry.get("stream"),
                     dataset_id,
@@ -375,8 +379,6 @@ class MultiStackHook(FetchHook):
         return entries
 
     def _lineage_reference(self, mod, entry, registration):
-        from fetchez.entry import dataset_id as native_dataset_id, source_id
-
         reference = dict(
             role="observations",
             identity_basis="stream_registration",
@@ -518,6 +520,7 @@ class MultiStackHook(FetchHook):
             self._accumulator.mark_registered(
                 dataset_id, lineage_reference=lineage_reference
             )
+
         if stream_token is not None:
             self._pending_streams.discard(stream_token)
 
@@ -530,13 +533,17 @@ class MultiStackHook(FetchHook):
         accumulator = self._accumulator
 
         try:
-            if self._tracker is not None and self._pending_streams:
-                raise ValueError("Cannot publish provenance for incomplete streams")
-
+            if getattr(getattr(self, "context", None), "cancelled", False):
+                logger.warning(
+                    "Skipping MultiStack publication after cancellation; working state may be incomplete"
+                )
+                return
+            if self._pending_streams:
+                raise ValueError(
+                    "Cannot publish MultiStack for incomplete streams; working state may be incomplete"
+                )
             accumulator.finalize()
             if self._tracker is not None:
-                from globato.elevation.provenance import publish_tracker
-
                 publish_tracker(
                     self._tracker,
                     self._provenance_path,
@@ -548,10 +555,45 @@ class MultiStackHook(FetchHook):
                     entry.setdefault("artifacts", {})["spatial-provenance"] = str(
                         self._provenance_path / "manifest.json"
                     )
+
+            product_metadata = {"finalized": str(Path(accumulator.output_fn).resolve())}
+            if self._tracker is not None:
+                product_metadata["spatial_provenance"] = str(
+                    self._provenance_path / "manifest.json"
+                )
+
+            publish_artifact(
+                self,
+                "fusion-state",
+                accumulator.state_fn,
+                fusion=True,
+                metadata={"role": "combined", **product_metadata},
+            )
+            publish_artifact(
+                self,
+                self.name,
+                accumulator.output_fn,
+                fusion=True,
+                metadata={"role": "finalized", "fusion_state": accumulator.state_fn},
+            )
+            if self._tracker is not None:
+                from globato.elevation.provenance import read_manifest
+
+                manifest = read_manifest(self._provenance_path)
+                publish_artifact(
+                    self,
+                    "spatial-provenance",
+                    self._provenance_path / "manifest.json",
+                    metadata={
+                        "target": str(Path(accumulator.state_fn).resolve()),
+                        "manifest_id": manifest["manifest_id"],
+                    },
+                )
         finally:
             accumulator.close()
             self._accumulator = None
             if self._tracker_workspace is not None:
-                self._tracker_workspace.cleanup()
+                self._tracker_workspace.__exit__(None, None, None)
 
             self._tracker = self._tracker_workspace = None
+            self._pending_streams.clear()

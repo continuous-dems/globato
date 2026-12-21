@@ -13,8 +13,9 @@ import json
 from pathlib import Path
 import tempfile
 import shutil
-
 import rasterio
+
+from fetchez.artifacts import ArtifactWorkspace
 
 from globato.elevation.fusion import FusionAccumulator, FusionStore, compare
 from globato.elevation.fusion.lineage import input_reference, read_lineage
@@ -95,8 +96,8 @@ def replay_into_masks(
         if [key(x) for x in expected] != [key(x) for x in references]:
             raise ValueError("Ordered collection differs from target lineage")
 
-    with tempfile.TemporaryDirectory(prefix="fusion-provenance-") as tmp:
-        tmp = Path(tmp)
+    with ArtifactWorkspace(prefix="fusion-provenance-") as workspace:
+        tmp = workspace.path
         tracker = GenerationTracker(
             collection.grid, tmp / "generations", storage=storage
         )
@@ -136,7 +137,10 @@ def build_provenance(
     if stage not in ("source", "stack") or (stage == "stack" and target is None):
         raise ValueError("Stack provenance requires a target FusionState")
 
+    from globato.elevation.artifacts import require_writable_output
+
     directory = Path(directory).resolve()
+    require_writable_output(directory)
     if directory.exists():
         raise FileExistsError(directory)
 
@@ -207,7 +211,10 @@ def publish_tracker(tracker, directory, target, *, inputs, metadata=None):
     numerical build fails. This is not a resume or multi-artifact transaction.
     """
     tracker.validate_target(target)
+    from globato.elevation.artifacts import require_writable_output
+
     directory = Path(directory).resolve()
+    require_writable_output(directory)
     if directory.exists():
         raise FileExistsError(directory)
 
@@ -254,10 +261,14 @@ def reduce_with_provenance(
     storage="disk",
 ):
     """Reduce once, observing actual decisions; publish a separate mask bundle."""
+    from globato.elevation.artifacts import require_writable_output
+
     directory = Path(directory).resolve()
+    require_writable_output(directory)
     if directory.exists():
         raise FileExistsError(directory)
 
+    require_writable_output(output)
     if Path(output).resolve().is_relative_to(directory):
         raise ValueError("Numerical output must differ from provenance bundle")
 
@@ -265,9 +276,9 @@ def reduce_with_provenance(
     metadata = {
         member_key(member): member_details(member) for member in collection.members
     }
-    with tempfile.TemporaryDirectory(prefix="fusion-provenance-live-") as workspace:
+    with ArtifactWorkspace(prefix="fusion-provenance-live-") as workspace:
         tracker = GenerationTracker(
-            collection.grid, Path(workspace) / "generations", storage=storage
+            collection.grid, workspace.path / "generations", storage=storage
         )
         result = collection.reduce(
             output,

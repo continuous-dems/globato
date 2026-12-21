@@ -34,8 +34,9 @@ A registered side-stack is not necessarily completed. Consumers
 requiring completed artifacts must validate the receipt rather
 than relying on registration metadata alone.
 
-Completion receipts currently exist as entry metadata and are
-not persisted as independent sidecar files.
+The native Stack QC completion receipt remains entry metadata. Fresh
+namespaces and managed cache generations additionally contain a Fetchez
+receipt binding the raster and its lineage. Legacy flat caches remain valid.
 
 The ``_sidestack_*`` vocabulary is internal to Globato and may
 evolve as identity handling is standardized with Fetchez.
@@ -51,18 +52,35 @@ import re
 import tempfile
 from pathlib import Path
 from typing import Any, Mapping
+from weakref import WeakSet
 
 import numpy as np
 import rasterio
 from filelock import FileLock
 from rasterio.crs import CRS
 
+from fetchez.core import FetchCancelled
 from fetchez.hooks import FetchHook
 from fetchez.utils import float_or, str2bool
 from fetchez.spatial import parse_increments
 from fetchez.entry import source_id, dataset_id
 
-from globato.utils import sha256_file as file_digest
+from fetchez.artifacts import (
+    file_digest,
+    ArtifactIntegrityError,
+    ArtifactWorkspace,
+    ArtifactBuildCancelled,
+    ArtifactReceipt,
+    ArtifactBundle,
+)
+from fetchez.utils.identity import make_id
+from globato.elevation.artifacts import (
+    publish_artifact,
+    side_stack_cache,
+    side_stack_validator,
+    verify_fusion_receipt,
+)
+
 from globato.elevation.fusion import (
     FUSION_BANDS,
     FUSION_STATE_DATATYPE,
@@ -77,6 +95,7 @@ from globato.elevation.fusion import (
     FusionStore,
     fusion_state_schema_errors,
 )
+from globato.elevation.fusion.lineage import lineage_path, read_lineage
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +158,6 @@ def _resolve_grid(region: Any, res: Any, crs: Any) -> dict[str, Any]:
         rasterio.transform.from_origin(gt[0], gt[3], gt[1], abs(gt[5])),
         crs,
     )
-
     result = grid.to_dict()
     result["resolution"] = list(grid.resolution)
     return result
@@ -151,7 +169,7 @@ def sidestack_provenance(entry):
     survey_id = entry.get("survey_id") or metadata.get("survey_id")
 
     tags = {}
-    identifier = source_id(entry)
+    identifier = source_id(entry) if entry.get("url") else None
     if identifier is not None:
         tags["GLOBATO_SOURCE_ID"] = str(identifier)
 
@@ -209,6 +227,9 @@ def validate_sidestack(path, grid, digest):
             if src.crs != expected_crs:
                 return False, "CRS mismatch"
 
+        if lineage_path(path).exists():
+            read_lineage(path)
+
     except (OSError, ValueError, rasterio.errors.RasterioError) as exc:
         return False, f"unreadable cache: {exc}"
 
@@ -259,7 +280,6 @@ def _stable(value, depth=0):
     if hasattr(value, "sidestack_identity"):
         identity = getattr(value, "sidestack_identity")
         return _stable(identity() if callable(identity) else identity, depth + 1)
-
     try:
         data = vars(value)
     except TypeError:
@@ -387,6 +407,14 @@ def unique_source_contributions(entries):
                 raise ValueError(
                     "Duplicate source lacks a valid completed native side-stack receipt"
                 )
+
+            if (
+                receipt.get("created_in_fresh_namespace")
+                and path.parent.name == receipt.get("namespace")
+                and (path.parent / "receipt.json").exists()
+            ):
+                verify_fusion_receipt(path)
+
             paths.append(path)
         with rasterio.open(paths[0]) as a, rasterio.open(paths[1]) as b:
             if (
@@ -418,6 +446,7 @@ def unique_source_contributions(entries):
         )
         aliases.extend(entry.get("_sidestack_aliases", []))
         logger.info("Native source alias selected once: %s", entry.get("dst_fn"))
+
     return selected
 
 
@@ -433,21 +462,76 @@ def sidestack_cache_key(entry, grid, *, processing=None):
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
 
 
+def _cache_hit(path, grid, digest, layout, integrity):
+    if layout == "bundle":
+        cache, key = side_stack_cache(path, digest, integrity=integrity)
+        try:
+            bundle = cache.get(
+                key, validator=side_stack_validator(grid, digest, validate_sidestack)
+            )
+        except ArtifactIntegrityError as exc:
+            logger.warning("Ignoring invalid managed side-stack: %s", exc)
+            # Do not hide corruption by falling back to a legacy file.
+            return None, None
+
+        if bundle is not None:
+            return str(bundle.path), bundle
+
+    valid, _ = validate_sidestack(path, grid, digest)
+    return (path, None) if valid else (None, None)
+
+
+def _set_cache_options(hook, layout, integrity):
+    if layout not in {"legacy", "bundle"}:
+        raise ValueError("cache_layout must be legacy or bundle")
+
+    if integrity not in {"sha256", "size"}:
+        raise ValueError("cache_integrity must be sha256 or size")
+
+    hook._cache_layout = layout
+    hook._cache_integrity = integrity
+
+
+def _register_side_stack(hook, entry, path, bundle=None):
+    entry["_sidestack_path"] = str(path)
+    entry.setdefault("artifacts", {})["side-stack"] = str(path)
+    publish_artifact(
+        hook,
+        "side-stack",
+        path,
+        fusion=True,
+        bundle=bundle,
+        metadata={"role": "side-stack"},
+    )
+
+
 class SideStackCheck(FetchHook):
     """Manifest-stage side-stack lookup.
 
     A valid hit installs a lazy FusionState raster stream directly on the entry.
     The original ``dst_fn`` is retained for source identity/provenance.
+    ``cache_layout=bundle`` checks the managed cache first, then legacy flat
+    files if no managed generation exists. Use the same layout in side_stack.
     """
 
     name = "side_stack_check"
     meta_stage = "manifest"
 
-    def __init__(self, res="1s", crs="EPSG:4326", cache_dir=None, **kwargs):
+    def __init__(
+        self,
+        res="1s",
+        crs="EPSG:4326",
+        cache_dir=None,
+        *,
+        cache_layout="legacy",
+        cache_integrity="sha256",
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self.res = res
         self.crs = crs
         self.cache_dir = cache_dir
+        _set_cache_options(self, cache_layout, cache_integrity)
 
     def run(self, entries):
         for mod, entry in entries:
@@ -477,22 +561,26 @@ class SideStackCheck(FetchHook):
             #     entry, cache_dir, digest
             # )
 
-            valid, reason = validate_sidestack(cache_path, grid, digest)
+            hit_path, bundle = _cache_hit(
+                cache_path, grid, digest, self._cache_layout, self._cache_integrity
+            )
 
-            if valid:
+            if hit_path is not None:
+                cache_path = hit_path
                 logger.debug("Side-stack hit: %s", os.path.basename(cache_path))
                 entry["_sidestack_hit"] = True
                 entry["stream"] = read_fusion_state_stream(cache_path)
                 entry["stream_type"] = "raster-stream"
                 entry["data_type"] = "fusion-state"
-                entry.setdefault("artifacts", {})["side-stack"] = cache_path
+                _register_side_stack(self, entry, cache_path, bundle)
             else:
                 entry["_sidestack_hit"] = False
+                (entry.get("artifacts") or {}).pop("side-stack", None)
                 if os.path.exists(cache_path):
                     logger.debug(
                         "Ignoring invalid side-stack %s (%s)",
                         os.path.basename(cache_path),
-                        reason,
+                        "cache validation failed",
                     )
 
         return entries
@@ -501,7 +589,9 @@ class SideStackCheck(FetchHook):
 class SideStackGenerate(FetchHook):
     """Generate per-source FusionState grids from incoming point streams.
 
-    By default, existing side-stack caches may be reused.
+    By default, existing side-stack caches may be reused. ``cache_layout=bundle``
+    enables Fetchez-managed immutable generations for new ordinary cache misses.
+    ``cache_integrity=sha256`` verifies every managed hit; ``size`` is weaker.
 
     When fresh=True, generate a new side-stack without reusing an
     existing cached result. Processing distinctions recorded in the
@@ -531,15 +621,19 @@ class SideStackGenerate(FetchHook):
         skip_entry=None,
         *,
         fresh=False,
+        cache_layout="legacy",
+        cache_integrity="sha256",
         **kwargs,
     ):
         super().__init__(**kwargs)
         self.res = res
         self.crs = crs
         self.cache_dir = cache_dir
+        _set_cache_options(self, cache_layout, cache_integrity)
         self.compress = str2bool(compress)
         self.fresh = str2bool(fresh)
         self.skip_entry = skip_entry
+        self._writers = WeakSet()
 
     def _cache_stream(
         self,
@@ -552,6 +646,7 @@ class SideStackGenerate(FetchHook):
         provenance: dict | None = None,
         replace_existing: bool = False,
         receipt: dict | None = None,
+        managed_build=None,
     ):
         """Write FusionState atomically while yielding identical chunks onward."""
 
@@ -565,6 +660,7 @@ class SideStackGenerate(FetchHook):
                 f"\nExpected: {expected_crs} "
                 f"\nGot: {CRS.from_user_input(profile['crs'])}"
             )
+
         if (
             profile["width"],
             profile["height"],
@@ -579,18 +675,11 @@ class SideStackGenerate(FetchHook):
             raise ValueError(
                 "Side-stack input must use the build's exact native FusionState grid"
             )
+
         yield profile
 
         cache_dir = os.path.dirname(os.path.abspath(cache_path))
         os.makedirs(cache_dir, exist_ok=True)
-
-        fd, tmp_path = tempfile.mkstemp(
-            prefix=f".{os.path.basename(cache_path)}.",
-            suffix=".tmp.tif",
-            dir=cache_dir,
-        )
-        os.close(fd)
-        os.remove(tmp_path)
 
         from globato.elevation.fusion.identity import contribution_from_processing
         from globato.elevation.fusion.lineage import (
@@ -600,7 +689,14 @@ class SideStackGenerate(FetchHook):
             remove_artifact,
         )
 
-        completed = False
+        workspace = None
+        if managed_build is not None:
+            # ArtifactCache owns this staging directory and its cleanup.
+            tmp_path = cache_path
+        else:
+            workspace = ArtifactWorkspace(cache_dir, prefix=".sidestack-")
+            workspace.__enter__()
+            tmp_path = str(workspace.path / "state.tif")
         try:
             with FusionAccumulator(
                 FusionGrid.from_profile(profile),
@@ -621,16 +717,12 @@ class SideStackGenerate(FetchHook):
                     accumulator.add_state(state, window)
                     point_count += int(np.sum(state["count"]))
                     yield window, buff_win, data, ndv, transform
-
                 accumulator.store.update_tags(GLOBATO_POINT_COUNT=str(point_count))
 
             processing = entry.get("_sidestack_processing_identity") or {}
             native = processing.get("native_dataset_id")
             contribution = contribution_from_processing(processing) if native else None
-            reference: dict[str, Any] = {
-                "role": "observations",
-                "identity_basis": "native_processing",
-            }
+            reference = {"role": "observations", "identity_basis": "native_processing"}
             if native:
                 reference["native_dataset_id"] = native
                 # Persist explicit selectors, not arbitrary hook configs (which
@@ -651,7 +743,6 @@ class SideStackGenerate(FetchHook):
                     )
                     if key in selectors
                 }
-
                 if processing.get("identity_checksum"):
                     reference["dataset_id"] = str(processing["identity_checksum"])
                 elif entry.get("url") and not str(entry["url"]).startswith("file://"):
@@ -672,30 +763,109 @@ class SideStackGenerate(FetchHook):
                 opaque=not bool(native),
             )
             write_lineage(tmp_path, record)
+            if getattr(getattr(self, "context", None), "cancelled", False):
+                raise FetchCancelled("Side-stack publication cancelled")
+
             # Concurrent misses may have produced this same cache entry.
             # Publish once so another build's copy stays stable.
-            with FileLock(cache_path + ".lock"):
-                valid, _ = validate_sidestack(cache_path, grid, digest)
-                if valid and not replace_existing:
-                    remove_artifact(tmp_path)
-                else:
-                    os.replace(tmp_path, cache_path)
-                    publish_lineage(tmp_path, cache_path)
-            completed = True
+            bundle = None
+            if managed_build is not None:
+                bundle = managed_build.commit(
+                    primary=Path(cache_path).name,
+                    companions={Path(cache_path).name + ".lineage.json": "lineage"},
+                    artifact_id=record["artifact_id"],
+                    metadata={"datatype": "FUSION_STATE"},
+                )
+                cache_path = str(bundle.path)
+            else:
+                with FileLock(cache_path + ".lock"):
+                    if getattr(getattr(self, "context", None), "cancelled", False):
+                        raise FetchCancelled("Side-stack publication cancelled")
+                    valid, _ = validate_sidestack(cache_path, grid, digest)
+                    if valid and not replace_existing:
+                        remove_artifact(tmp_path)
+                    else:
+                        os.replace(tmp_path, cache_path)
+                        publish_lineage(tmp_path, cache_path)
+
             if receipt is not None:
+                # Fresh Stack QC outputs already have an isolated directory.
+                # Retain its native entry receipt, adding a generic persistent
+                # receipt without changing the legacy source-claim contract.
+                if receipt.get("created_in_fresh_namespace"):
+                    root = Path(cache_path).resolve().parent
+                    if root.name != receipt.get("namespace"):
+                        raise ValueError(
+                            "Fresh side-stack receipt requires its isolated namespace"
+                        )
+
+                    from globato.elevation.fusion.lineage import read_lineage
+
+                    bound = read_lineage(cache_path)
+                    generic = ArtifactReceipt.create(
+                        root,
+                        cache_key=make_id(
+                            "globato:side-stack-fresh:v1", digest, root.name, length=32
+                        ),
+                        primary=Path(cache_path).name,
+                        companions={Path(cache_path).name + ".lineage.json": "lineage"},
+                        artifact_id=bound["artifact_id"],
+                        metadata={"datatype": "FUSION_STATE", "fresh": True},
+                    )
+                    generic.write(root)
+                    bundle = ArtifactBundle(root, generic)
+
                 entry["_sidestack_receipt"] = {
                     **receipt,
                     "path": str(Path(cache_path).resolve()),
-                    "sha256": file_digest(cache_path),
+                    "sha256": bundle.receipt.primary.sha256
+                    if bundle is not None
+                    else file_digest(cache_path),
                 }
+            _register_side_stack(self, entry, cache_path, bundle)
             logger.debug("Side-stack cached: %s", os.path.basename(cache_path))
 
         finally:
-            if not completed:
-                try:
-                    remove_artifact(tmp_path)
-                except OSError:
-                    pass
+            if workspace is not None:
+                workspace.__exit__(None, None, None)
+
+    def _managed_stream(self, raster_stream, cache_path, *, digest, grid, entry):
+        cache, key = side_stack_cache(
+            cache_path, digest, integrity=self._cache_integrity
+        )
+        context = getattr(self, "context", None)
+        try:
+            with cache.build(
+                key,
+                validator=side_stack_validator(grid, digest, validate_sidestack),
+                repair=True,
+                cancelled=lambda: bool(getattr(context, "cancelled", False)),
+            ) as build:
+                if not build.hit:
+                    yield from self._cache_stream(
+                        raster_stream,
+                        str(build.path / Path(cache_path).name),
+                        digest=digest,
+                        grid=grid,
+                        entry=entry,
+                        managed_build=build,
+                    )
+                    return
+
+                bundle = build.bundle
+            # Immutable completed generations can be read without a build lock.
+            entry["_sidestack_hit"] = True
+            _register_side_stack(self, entry, bundle.path, bundle)
+            yield from read_fusion_state_stream(str(bundle.path))
+        except ArtifactBuildCancelled as exc:
+            raise FetchCancelled(str(exc)) from exc
+
+    def teardown(self):
+        # Fetchez also tears down after interrupted stream consumption. Close
+        # retained writers so suspended generators release their cache locks.
+        for writer in list(self._writers):
+            writer.close()
+        self._writers.clear()
 
     def run(self, entries):
         point_to_state = Point2PixelStream(
@@ -706,7 +876,6 @@ class SideStackGenerate(FetchHook):
         for mod, entry in entries:
             if self.skip_entry and entry.get(self.skip_entry):
                 continue
-
             if self.fresh and (
                 entry.get("_sidestack_hit") or entry.get("_sidestack_path")
             ):
@@ -799,14 +968,18 @@ class SideStackGenerate(FetchHook):
                     entry["_sidestack_hash"] = digest
                     entry["_sidestack_path"] = cache_path
 
-            valid, reason = validate_sidestack(cache_path, grid, digest)
+            layout = "legacy" if self.fresh else self._cache_layout
+            hit_path, bundle = _cache_hit(
+                cache_path, grid, digest, layout, self._cache_integrity
+            )
 
-            if valid:
+            if hit_path is not None:
+                cache_path = hit_path
                 entry["_sidestack_hit"] = True
                 entry["stream"] = read_fusion_state_stream(cache_path)
                 entry["stream_type"] = "raster-stream"
                 entry["data_type"] = "fusion-state"
-                entry.setdefault("artifacts", {})["side-stack"] = cache_path
+                _register_side_stack(self, entry, cache_path, bundle)
                 continue
 
             logger.debug(
@@ -820,17 +993,29 @@ class SideStackGenerate(FetchHook):
                 region=region,
             )
 
-            entry["stream"] = self._cache_stream(
-                fusion_stream,
-                cache_path,
-                digest=digest,
-                grid=grid,
-                entry=entry,
-                provenance=sidestack_provenance(entry),
-                receipt=receipt,
-            )
+            if layout == "bundle":
+                entry["stream"] = self._managed_stream(
+                    fusion_stream, cache_path, digest=digest, grid=grid, entry=entry
+                )
+            else:
+                entry["stream"] = self._cache_stream(
+                    fusion_stream,
+                    cache_path,
+                    digest=digest,
+                    grid=grid,
+                    entry=entry,
+                    provenance=sidestack_provenance(entry),
+                    receipt=receipt,
+                )
+
+            self._writers.add(entry["stream"])
             entry["stream_type"] = "raster-stream"
             entry["data_type"] = "fusion-state"
-            entry.setdefault("artifacts", {})["side-stack"] = cache_path
+            # Completed artifact association is installed on stream exhaustion.
+            if layout == "legacy":
+                # Historical stream adapters may inspect the planned path.
+                entry.setdefault("artifacts", {})["side-stack"] = cache_path
+            else:
+                entry.setdefault("artifacts", {}).pop("side-stack", None)
 
         return entries

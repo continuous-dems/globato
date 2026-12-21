@@ -7,28 +7,19 @@ Versioned spatial mask bundles, independent of the original observations.
 The manifest is a completion marker, not a cache or resume checkpoint.
 """
 
-import hashlib
 import json
 from pathlib import Path
 
 import rasterio
 
 from fetchez.utils.identity import make_id
+from fetchez.artifacts import file_digest as checksum
 
 from globato.elevation.fusion import FusionGrid
 from globato.elevation.fusion.lineage import write_json
 from .storage import MaskSet
 
 SCHEMA = "globato.elevation.provenance/v1"
-
-
-def checksum(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-
-    return digest.hexdigest()
 
 
 def write_manifest(directory, masks, *, stage, method, inputs, target=None):
@@ -69,9 +60,9 @@ def write_manifest(directory, masks, *, stage, method, inputs, target=None):
         target=target,
         masks=records,
     )
+
     record["manifest_id"] = make_id("globato:spatial-provenance:v1", record, length=32)
     write_json(directory / "manifest.json", record)
-
     return record
 
 
@@ -126,6 +117,7 @@ def render_manifest(directory, *, output=None, vector_output=None, **kwargs):
             raise ValueError(f"Missing or modified mask: {path}")
 
         masks.masks[key] = str(path)
+
     protected = [
         directory / "manifest.json",
         *(Path(path) for path in masks.masks.values()),
@@ -141,6 +133,7 @@ def render_manifest(directory, *, output=None, vector_output=None, **kwargs):
     for i, dest in enumerate(destinations):
         if dest.is_relative_to(directory / "masks"):
             raise ValueError("Render output conflicts with persisted masks")
+
         for path in [*protected, *destinations[:i]]:
             if dest == path.resolve() or (
                 dest.exists() and path.exists() and dest.samefile(path)
@@ -152,6 +145,7 @@ def render_manifest(directory, *, output=None, vector_output=None, **kwargs):
     if not masks._valid_masks():
         if any(dest and Path(dest).exists() for dest in (output, vector_output)):
             raise ValueError("No occupied masks; refusing to leave stale render output")
+
         return record
 
     masks.finalize()

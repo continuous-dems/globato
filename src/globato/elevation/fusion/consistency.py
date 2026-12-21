@@ -15,7 +15,7 @@ import json
 import logging
 import os
 import tempfile
-from contextlib import nullcontext
+from contextlib import nullcontext, ExitStack
 from pathlib import Path
 import numpy as np
 import rasterio
@@ -24,7 +24,9 @@ from typing import Any
 
 from fetchez.utils import str2bool
 from fetchez.utils.identity import make_id
+from fetchez.artifacts import ArtifactWorkspace
 
+from globato.elevation.artifacts import require_writable_output
 from .collection import FusionCollection
 from .grid import FusionGrid
 from .storage import FusionStore
@@ -438,6 +440,10 @@ class CollectionConsistency(ConsistencyScoring):
         ]
         membership = {str(member.path): member.group for member in collection.members}
         root = Path(root)
+        require_writable_output(root)
+        if self.debug_dir:
+            require_writable_output(self.debug_dir)
+
         root.mkdir(parents=True, exist_ok=True)
         results: dict[str, Any] = {}
         identity = []
@@ -461,7 +467,7 @@ class CollectionConsistency(ConsistencyScoring):
                 {"inputs": identity, "settings": self._settings()}, sort_keys=True
             ).encode()
         ).hexdigest()[:20]
-        global_path = root / f"fusion_consistency_global_{key}.tif"
+
         context = make_lineage(
             collection.grid,
             "consistency-context",
@@ -485,22 +491,37 @@ class CollectionConsistency(ConsistencyScoring):
 
         logger.info("Fusion groups built.")
 
-        group_outputs = {
-            group_key: root
-            / f"fusion_consistency_group_{hashlib.sha256((key + group_key).encode()).hexdigest()[:20]}.tif"
-            for group_key, members in groups.items()
-            if len(members) > 1
-        }
-        with collection.references(
-            global_path,
-            group_outputs,
-            keep=self.keep_intermediates,
-            overwrite=True,
-            max_open=max_open,
-        ) as references:
+        with ExitStack() as stack:
+            reference_root = (
+                root
+                if self.keep_intermediates
+                else stack.enter_context(
+                    ArtifactWorkspace(parent=root, prefix=".fusion-consistency-")
+                ).path
+            )
+
+            global_path = reference_root / f"fusion_consistency_global_{key}.tif"
+            group_outputs = {
+                group_key: reference_root
+                / f"fusion_consistency_group_{hashlib.sha256((key + group_key).encode()).hexdigest()[:20]}.tif"
+                for group_key, members in groups.items()
+                if len(members) > 1
+            }
+
+            references = stack.enter_context(
+                collection.references(
+                    global_path,
+                    group_outputs,
+                    keep=self.keep_intermediates,
+                    overwrite=True,
+                    max_open=max_open,
+                )
+            )
+
             group_paths = {
                 key: str(path) for key, path in references.group_paths.items()
             }
+
             group_health = {
                 group_key: self._group_health(path, str(global_path))
                 for group_key, path in group_paths.items()
