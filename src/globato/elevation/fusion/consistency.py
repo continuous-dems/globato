@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 globato.elevation.fusion.consistency
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Independent-acquisition FusionState consistency QC.
 
@@ -429,7 +429,7 @@ class CollectionConsistency(ConsistencyScoring):
             write_record,
             write_json,
         )
-        from fetchez.identity import make_id
+        from fetchez.utils.identity import make_id
 
         paths = [str(path) for path in collection.paths]
         references_by_source = collection.lineage_inputs(include_groups=True)
@@ -710,8 +710,9 @@ class CollectionConsistency(ConsistencyScoring):
                 finally:
                     remove_artifact(staging)
 
-                    if debug_staging and os.path.exists(debug_staging):
-                        os.unlink(debug_staging)
+                    if debug_this:
+                        if debug_staging and os.path.exists(debug_staging):
+                            os.unlink(debug_staging)
 
                 if adjusted_cells == 0 and self.reuse_unchanged:
                     remove_artifact(qc_path)
