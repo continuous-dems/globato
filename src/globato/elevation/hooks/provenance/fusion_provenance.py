@@ -31,6 +31,7 @@ from fetchez.entry import dataset_id
 
 from globato.elevation.provenance import MaskSet
 from globato.elevation.provenance.coverage import write_legacy_coverage
+from globato.elevation.artifacts import publish_artifact
 
 logger = logging.getLogger(__name__)
 MANIFEST_VERSION = 1
@@ -141,6 +142,7 @@ class FusionProvenance(FetchHook):
         self.tracking = str(tracking).lower()
         if self.tracking not in {"legacy", "replay"}:
             raise ValueError("tracking must be legacy or replay")
+
         self.mode = str(mode).lower()
         self.source_artifact = source_artifact
         self.state_dir = Path(state_dir).resolve()
@@ -155,8 +157,10 @@ class FusionProvenance(FetchHook):
         self.qgis_style_field = qgis_style_field
         if self.provenance_stage not in ("source", "stack"):
             raise ValueError("stage must be 'source' or 'stack' (DEM lineage pending)")
+
         if self.mode not in ("build", "render"):
             raise ValueError("mode must be 'build' or 'render'")
+
         if self.missing not in ("error", "skip"):
             raise ValueError("missing must be 'error' or 'skip'")
 
@@ -222,18 +226,11 @@ class FusionProvenance(FetchHook):
         return resolved
 
     def _fusion_path(self, entries):
-        paths = {
-            str(Path(e.get("artifacts", {})["fusion-state"]).resolve())
-            for _, e in entries
-            if e.get("artifacts", {}).get("fusion-state")
-        }
-        if self.fusion_state:
-            paths.add(str(Path(self.fusion_state).resolve()))
-        if len(paths) != 1:
-            raise ValueError(
-                "Exactly one finalized fusion-state is required after stack_combine"
-            )
-        return paths.pop()
+        from globato.elevation.artifacts import resolve_product
+
+        return resolve_product(
+            self, entries, "fusion-state", explicit=self.fusion_state
+        )
 
     def _maskset(self, fusion, *, output, resume):
         from globato.elevation.fusion import FusionGrid
@@ -259,6 +256,7 @@ class FusionProvenance(FetchHook):
                 raise ValueError(
                     "Refusing to overwrite a completed provenance bundle with legacy masks"
                 )
+
         selected = self._selected(entries)
         if not selected:
             raise ValueError("No selected side-stack contributions")
@@ -285,6 +283,7 @@ class FusionProvenance(FetchHook):
                     if src.tags().get("GLOBATO_POINT_COUNT") == "0":
                         empty += 1
                         continue
+
                     tags = _tags(mod, entry, src)
                     description = Path(entry.get("dst_fn") or path).stem
                     mask_path = masks.register(sid, description=description, tags=tags)
@@ -365,7 +364,9 @@ class FusionProvenance(FetchHook):
                     description=record["description"],
                     tags=record["tags"],
                 )
+
             masks.finalize()
+
         return manifest
 
     def _build_replay(self, entries):
@@ -385,10 +386,12 @@ class FusionProvenance(FetchHook):
                 ):
                     raise ValueError(f"Missing {self.source_artifact!r}")
                 continue
+
             with rasterio.open(path) as src:
                 selected.append(
                     FusionContribution(path, metadata=_tags(mod, entry, src))
                 )
+
         collection = FusionCollection(selected)
         target = (
             self._fusion_path(entries) if self.provenance_stage == "stack" else None
@@ -415,7 +418,9 @@ class FusionProvenance(FetchHook):
                     raise ValueError(
                         "Selected provenance inputs differ from target lineage"
                     )
+
                 collection = FusionCollection(ordered, grid=collection.grid)
+
         return build_provenance(
             collection, self.state_dir, stage=self.provenance_stage, target=target
         )
@@ -427,8 +432,10 @@ class FusionProvenance(FetchHook):
                 self._build_replay(entries)
             else:
                 self._build(entries)
+
         with open(self._manifest_path, encoding="utf8") as stream:
             manifest = json.load(stream)
+
         if manifest.get("schema") == "globato.elevation.provenance/v1":
             from globato.elevation.provenance import render_manifest
 
@@ -436,6 +443,7 @@ class FusionProvenance(FetchHook):
                 raise ValueError(
                     "Requested stage differs from persisted provenance stage"
                 )
+
             render_manifest(
                 self.state_dir,
                 output=self.output,
@@ -448,13 +456,24 @@ class FusionProvenance(FetchHook):
             )
         else:
             self._render()
+
+        publish_artifact(self, self.name, self._manifest_path)
+        for name, path in (
+            ("fusion-provenance-vrt", self.output),
+            ("fusion-provenance-vector", self.vector_output),
+        ):
+            if path and Path(path).is_file():
+                publish_artifact(self, name, path)
+
         for _, entry in entries:
             artifacts = entry.setdefault("artifacts", {})
             artifacts[self.name] = str(self._manifest_path)
             if self.output:
                 artifacts["fusion-provenance-vrt"] = str(Path(self.output).resolve())
+
             if self.vector_output:
                 artifacts["fusion-provenance-vector"] = str(
                     Path(self.vector_output).resolve()
                 )
+
         return entries

@@ -81,13 +81,25 @@ def info_fusion(path, stats, as_json):
                 click.echo(f"{key}: {info[key]}")
 
 
-@fusion_group.command("validate", cls=FetchezMainCommand)
+@fusion_group.command("validate")
 @click.argument("paths", nargs=-1, required=True, type=INPUT)
 @click.option("--deep", is_flag=True)
+@click.option(
+    "--lineage", is_flag=True, help="Validate companion manifests when present."
+)
+@click.option(
+    "--receipt", is_flag=True, help="Require and verify a managed bundle receipt."
+)
 @command_errors
-def validate_cmd(paths, deep):
+def validate_cmd(paths, deep, lineage, receipt):
     """Validate states and require exact grid compatibility."""
-    fusion.validate(paths, deep=deep)
+    fusion.validate(paths, deep=deep, lineage=lineage)
+    if receipt:
+        from globato.elevation.artifacts import verify_fusion_receipt
+
+        for path in paths:
+            verify_fusion_receipt(path)
+
     click.echo(f"Valid: {len(paths)} fusion artifact(s)")
 
 
@@ -204,13 +216,14 @@ def dump_cmd(
     pass through original observations. Use '-' for text stdin.
     """
     from contextlib import ExitStack
-    from tempfile import TemporaryDirectory
+    from fetchez.artifacts import ArtifactWorkspace
     import numpy as np
     import rasterio
     from globato.elevation.fusion.storage import staged_output
 
     if source != "-" and not Path(source).is_file():
         raise ValueError(f"Input does not exist: {source}")
+
     if output is not None:
         for path in (source if source != "-" else None, like):
             if path is not None and (
@@ -222,8 +235,10 @@ def dump_cmd(
         source == "-" or any(v is not None for v in (like, region, res, crs))
     ):
         raise ValueError("Fusion raster input requires a path and no grid options")
+
     if like and any(v is not None for v in (region, res, crs)):
         raise ValueError("--like cannot be combined with region, resolution or CRS")
+
     if (
         not like
         and any(v is not None for v in (region, res, crs))
@@ -239,11 +254,13 @@ def dump_cmd(
             fusion.validate_finalized_fusion(dataset)
         else:
             raise ValueError("Expected a FusionState or FinalizedFusion raster")
+
         for _, window in dataset.block_windows(1):
             if datatype == fusion.FUSION_STATE_DATATYPE:
                 final = fusion.FusionState.from_dataset(dataset, window).finalize()
             else:
                 final = fusion.FinalizedFusion.from_dataset(dataset, window)
+
             yield from final.dump(weight=weight)
 
     def records(stack):
@@ -268,7 +285,8 @@ def dump_cmd(
                 [float(v) for v in region.split("/")], srs=crs or "EPSG:4326"
             )
             grid = fusion.FusionGrid.from_region(bounds, res)
-        temp = stack.enter_context(TemporaryDirectory())
+
+        temp = stack.enter_context(ArtifactWorkspace()).path
         with fusion.FusionAccumulator(grid, Path(temp) / "working.tif") as accumulator:
             for points in chunks:
                 accumulator.add_points(points)
@@ -375,6 +393,20 @@ def accumulate_cmd(
             if source == "-"
             else stack.enter_context(open(source, encoding="utf-8"))
         )
+        refs = None
+        if source != "-":
+            path = Path(source).resolve()
+            stat = path.stat()
+            refs = [
+                dict(
+                    role="observations",
+                    identity_basis="legacy_fingerprint",
+                    path=str(path),
+                    size=stat.st_size,
+                    mtime_ns=stat.st_mtime_ns,
+                )
+            ]
+
         result = fusion.accumulate(
             text_chunks(stream, input_format, chunk_size),
             output,
@@ -382,7 +414,10 @@ def accumulate_cmd(
             overwrite=overwrite,
             source_weight=source_weight,
             source_uncertainty=source_uncertainty,
+            lineage_inputs=refs,
+            lineage_settings={"input_format": input_format, "chunk_size": chunk_size},
         )
+
     click.echo(result)
 
 
@@ -471,8 +506,13 @@ def _collection_from_cli(inputs, manifest, group_by):
                     manifest.parent / record["path"],
                     record.get("group"),
                     metadata,
+                    contribution_id=record.get("contribution_id"),
+                    source_id=record.get("source_id"),
+                    dataset_id=record.get("dataset_id"),
+                    artifact_id=record.get("artifact_id"),
                 )
             )
+
         return fusion.FusionCollection(members)
 
     if not inputs:

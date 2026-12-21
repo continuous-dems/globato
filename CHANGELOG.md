@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## ADDED
+* Integrate Fetchez ArtifactCatalog, ArtifactCache and ArtifactReceipt into elevation processing.
+* Support optional managed side-stack cache bundles with immutable generations, lineage companions and integrity verification.
+* Add persistent completion receipts for fresh side-stack generation.
+* Add `globato fusion validate --receipt`.
 * Introduce a shared elevation provenance subsystem for observation coverage, spatial contribution tracking, persistent masks and provenance rendering.
 * Add generation-based provenance tracking using authoritative fusion reduction decisions, including support for supercede.
 * Add portable provenance manifests with mask integrity validation and lineage references.
@@ -40,6 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `stack_qc_review` hook: optional HTML review (before/after hillshades) of Stack QC results, written after the final DEM; recipes and `globato build` add it with fetchez's `ensure-hook` modifier.
 
 ### CHANGED
+* Publish completed fusion, consistency QC and provenance artifacts through the Fetchez execution catalog.
+* Consolidate temporary elevation workspaces using Fetchez artifact utilities.
+* Preserve legacy cache compatibility while introducing managed cache generation.
+* Prevent completed MultiStack publication when stream processing is incomplete or cancelled.
 * Consolidate existing provenance hooks around shared elevation coverage, mask storage, tier tracking and rendering functionality.
 * Reuse canonical FusionGrid and PointPixels interfaces throughout provenance processing.
 * Retain legacy provenance formats and hook compatibility while introducing authoritative reduction tracking.

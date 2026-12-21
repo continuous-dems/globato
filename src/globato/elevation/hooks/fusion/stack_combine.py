@@ -26,8 +26,10 @@ import rasterio
 from fetchez.hooks import FetchHook
 from fetchez.spatial import parse_increments
 from fetchez.utils import str2bool
+from fetchez.artifacts import ArtifactWorkspace
 
 from globato import __version__
+from globato.elevation.artifacts import require_writable_output, publish_artifact
 from globato.elevation.fusion import (
     FusionGrid,
     FusionCollection,
@@ -36,6 +38,19 @@ from globato.elevation.fusion import (
 )
 from globato.elevation.fusion.operations import finalize
 from globato.elevation.fusion.validation import validate_fusion_state
+from globato.elevation.fusion.lineage import (
+    make_lineage,
+    write_lineage,
+    publish_lineage,
+    remove_artifact,
+)
+from globato.elevation.provenance import (
+    GenerationTracker,
+    publish_tracker,
+    read_manifest,
+)
+from globato.elevation.provenance.collection import member_key, member_details
+from globato.elevation.provenance.metadata import source_tags
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +185,7 @@ class StackCombine(FetchHook):
                     identities[str(Path(record["output"]).resolve())] = record[
                         "source_id"
                     ]
+
             for path in sources:
                 if path not in identities:
                     with rasterio.open(path) as src:
@@ -179,6 +195,7 @@ class StackCombine(FetchHook):
                         + "|"
                         + (tags.get("GLOBATO_SIDESTACK_HASH") or Path(path).name)
                     )
+
             # New joint contexts reduce in source-identity order. Legacy recipes
             # retain their original reduction order for frozen preservation.
             sources.sort(key=lambda path: identities[path])
@@ -216,7 +233,11 @@ class StackCombine(FetchHook):
         width, height, gt = region.geo_transform(x_inc=inc, y_inc=inc, node="grid")
         grid = FusionGrid(width, height, rasterio.Affine.from_gdal(*gt), self.crs)
         collection = FusionCollection(sources, grid=grid)
+
+        require_writable_output(output_path)
+        require_writable_output(state_path)
         collection.check_outputs((output_path, state_path), overwrite=True)
+
         references = collection.lineage_inputs()
         provenance_path = (
             self._region_name(self.provenance_dir, region)
@@ -225,8 +246,10 @@ class StackCombine(FetchHook):
         )
         tracker = tracker_workspace = None
         if provenance_path is not None:
+            require_writable_output(provenance_path)
             if provenance_path.exists():
                 raise FileExistsError(provenance_path)
+
             if any(
                 path.resolve().is_relative_to(provenance_path.resolve())
                 for path in (output_path, state_path)
@@ -234,6 +257,7 @@ class StackCombine(FetchHook):
                 raise ValueError(
                     "Numerical outputs must differ from provenance directory"
                 )
+
         # Stage both artifacts before publication (not a two-file transaction).
         try:
             work_output = self._temp_path(output_path)
@@ -241,16 +265,14 @@ class StackCombine(FetchHook):
             work_state = self._temp_path(state_path)
             self._temporary_paths.append(work_state)
             if provenance_path is not None:
-                from globato.elevation.provenance import GenerationTracker
-
-                tracker_workspace = tempfile.TemporaryDirectory(
-                    prefix="stack-provenance-"
-                )
+                tracker_workspace = ArtifactWorkspace(prefix="stack-provenance-")
+                tracker_workspace.__enter__()
                 tracker = GenerationTracker(
                     grid,
-                    Path(tracker_workspace.name) / "generations",
+                    tracker_workspace.path / "generations",
                     storage=self.provenance_storage,
                 )
+
             accumulator = FusionAccumulator(
                 grid,
                 work_state,
@@ -274,11 +296,6 @@ class StackCombine(FetchHook):
                 strategy=accumulator.strategy, weight_tiers=accumulator.wts.tolist()
             )
             accumulator.close()
-            from globato.elevation.fusion.lineage import (
-                make_lineage,
-                write_lineage,
-                publish_lineage,
-            )
 
             write_lineage(
                 work_state, make_lineage(grid, "reduce", references, settings=settings)
@@ -293,19 +310,17 @@ class StackCombine(FetchHook):
                 source_hint=state_path,
             )
             self._accumulator = None
+            if getattr(getattr(self, "context", None), "cancelled", False):
+                from fetchez.core import FetchCancelled
+
+                raise FetchCancelled("Stack combination cancelled")
+
             os.replace(work_state, state_path)
             publish_lineage(work_state, state_path)
             os.replace(work_output, output_path)
             publish_lineage(work_output, output_path)
             self._temporary_paths.clear()
             if tracker is not None:
-                from globato.elevation.provenance import publish_tracker
-                from globato.elevation.provenance.collection import (
-                    member_key,
-                    member_details,
-                )
-                from globato.elevation.provenance.metadata import source_tags
-
                 by_path = {
                     str(
                         Path((e.get("artifacts") or {})[self.source_artifact]).resolve()
@@ -330,7 +345,41 @@ class StackCombine(FetchHook):
         finally:
             self.teardown()
             if tracker_workspace is not None:
-                tracker_workspace.cleanup()
+                tracker_workspace.__exit__(None, None, None)
+
+        product_metadata = {"finalized": str(output_path)}
+        if provenance_path is not None:
+            product_metadata["spatial_provenance"] = str(
+                provenance_path / "manifest.json"
+            )
+
+        publish_artifact(
+            self,
+            "fusion-state",
+            state_path,
+            fusion=True,
+            metadata={"role": "combined", **product_metadata},
+        )
+        for name in (self.name, "multi_stack"):
+            publish_artifact(
+                self,
+                name,
+                output_path,
+                fusion=True,
+                metadata={"role": "finalized", "fusion_state": str(state_path)},
+            )
+
+        if provenance_path is not None:
+            manifest = read_manifest(provenance_path)
+            publish_artifact(
+                self,
+                "spatial-provenance",
+                provenance_path / "manifest.json",
+                metadata={
+                    "target": str(state_path),
+                    "manifest_id": manifest["manifest_id"],
+                },
+            )
 
         for _, entry in entries:
             artifacts = entry.setdefault("artifacts", {})
@@ -378,8 +427,6 @@ class StackCombine(FetchHook):
         if self._accumulator is not None:
             self._accumulator.close()
             self._accumulator = None
-
-        from globato.elevation.fusion.lineage import remove_artifact
 
         for path in self._temporary_paths:
             remove_artifact(path)

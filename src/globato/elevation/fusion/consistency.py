@@ -15,7 +15,7 @@ import json
 import logging
 import os
 import tempfile
-from contextlib import nullcontext
+from contextlib import nullcontext, ExitStack
 from pathlib import Path
 import numpy as np
 import rasterio
@@ -23,7 +23,6 @@ from rasterio.windows import Window
 from typing import Any
 
 from fetchez.utils import str2bool
-from fetchez.utils.identity import make_id
 
 from .collection import FusionCollection
 from .grid import FusionGrid
@@ -46,16 +45,6 @@ from .consistency_debug import (
     debug_profile,
     initialize_debug,
 )
-from .lineage import (
-    make_lineage,
-    write_lineage,
-    publish_lineage,
-    remove_artifact,
-    IDENTITY_TAGS,
-    write_record,
-    write_json,
-)
-
 
 logger = logging.getLogger(__name__)
 
@@ -431,13 +420,30 @@ class CollectionConsistency(ConsistencyScoring):
         Group membership is supplied by the collection, not inferred from filenames.
         The caller owns entry metadata and decides how to publish these results.
         """
+        from .lineage import (
+            make_lineage,
+            write_lineage,
+            publish_lineage,
+            remove_artifact,
+            IDENTITY_TAGS,
+            write_record,
+            write_json,
+        )
+        from fetchez.utils.identity import make_id
+
         paths = [str(path) for path in collection.paths]
         references_by_source = collection.lineage_inputs(include_groups=True)
         candidates = [
             (member.metadata, str(member.path)) for member in collection.members
         ]
         membership = {str(member.path): member.group for member in collection.members}
+        from globato.elevation.artifacts import require_writable_output
+        from fetchez.artifacts import ArtifactWorkspace
+
         root = Path(root)
+        require_writable_output(root)
+        if self.debug_dir:
+            require_writable_output(self.debug_dir)
         root.mkdir(parents=True, exist_ok=True)
         results: dict[str, Any] = {}
         identity = []
@@ -461,7 +467,6 @@ class CollectionConsistency(ConsistencyScoring):
                 {"inputs": identity, "settings": self._settings()}, sort_keys=True
             ).encode()
         ).hexdigest()[:20]
-        global_path = root / f"fusion_consistency_global_{key}.tif"
         context = make_lineage(
             collection.grid,
             "consistency-context",
@@ -485,19 +490,32 @@ class CollectionConsistency(ConsistencyScoring):
 
         logger.info("Fusion groups built.")
 
-        group_outputs = {
-            group_key: root
-            / f"fusion_consistency_group_{hashlib.sha256((key + group_key).encode()).hexdigest()[:20]}.tif"
-            for group_key, members in groups.items()
-            if len(members) > 1
-        }
-        with collection.references(
-            global_path,
-            group_outputs,
-            keep=self.keep_intermediates,
-            overwrite=True,
-            max_open=max_open,
-        ) as references:
+        # Temporary peer states belong to this invocation, not a shared
+        # deterministic filename another concurrent QC run may overwrite.
+        with ExitStack() as stack:
+            reference_root = (
+                root
+                if self.keep_intermediates
+                else stack.enter_context(
+                    ArtifactWorkspace(parent=root, prefix=".fusion-consistency-")
+                ).path
+            )
+            global_path = reference_root / f"fusion_consistency_global_{key}.tif"
+            group_outputs = {
+                group_key: reference_root
+                / f"fusion_consistency_group_{hashlib.sha256((key + group_key).encode()).hexdigest()[:20]}.tif"
+                for group_key, members in groups.items()
+                if len(members) > 1
+            }
+            references = stack.enter_context(
+                collection.references(
+                    global_path,
+                    group_outputs,
+                    keep=self.keep_intermediates,
+                    overwrite=True,
+                    max_open=max_open,
+                )
+            )
             group_paths = {
                 key: str(path) for key, path in references.group_paths.items()
             }
@@ -541,7 +559,6 @@ class CollectionConsistency(ConsistencyScoring):
                     settings=settings,
                     contribution=effective,
                 )
-
                 _distinct_output(qc_path, [*paths, global_path, *group_paths.values()])
                 populated = adjusted_cells = removed_cells = 0
                 internal_counts = {
@@ -615,10 +632,8 @@ class CollectionConsistency(ConsistencyScoring):
                         )
                         tags.pop("GLOBATO_SIDESTACK_HASH", None)
                         tags.pop("GLOBATO_SIDESTACK_IDENTITY", None)
-
                         for identity_tag in IDENTITY_TAGS:
                             tags.pop(identity_tag, None)
-
                         compression = (
                             src.compression.value.lower() if src.compression else None
                         )
@@ -737,7 +752,6 @@ class CollectionConsistency(ConsistencyScoring):
                     internal_counts["internal_adjusted"],
                     internal_counts["external_protected"],
                 )
-
         report = root / f"fusion_consistency_results_{key}.json"
         for result in results.values():
             result["lineage"]["report_path"] = str(report.resolve())
