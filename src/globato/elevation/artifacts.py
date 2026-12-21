@@ -18,6 +18,9 @@ from fetchez.utils.identity import make_id
 from .fusion.lineage import lineage_path, read_lineage
 
 
+CACHE_DIRECTORY = ".fusion-cache"
+
+
 def producer_owner(hook):
     return str(getattr(hook, "instance_id", None) or hook.name)
 
@@ -34,7 +37,16 @@ def publish_artifact(hook, name, path, *, fusion=False, metadata=None, bundle=No
 
     values = dict(metadata or {})
     if fusion:
+        from .fusion.recovery import checkpoint_path, require_completed_state
         from .fusion.validation import fusion_schema_errors
+
+        checkpoint = require_completed_state(path)
+        if checkpoint is not None:
+            values.update(
+                checkpoint=str(checkpoint_path(path)),
+                checkpoint_receipt_id=checkpoint.receipt_id,
+                resumable=checkpoint.metadata["resumable"],
+            )
 
         with rasterio.open(path) as src:
             errors = fusion_schema_errors(src)
@@ -57,6 +69,7 @@ def publish_artifact(hook, name, path, *, fusion=False, metadata=None, bundle=No
                 }
             )
             values["lineage"] = str(companion)
+
     if bundle is not None:
         if bundle.path.resolve() != path:
             raise ValueError("Bundle and artifact path differ")
@@ -157,9 +170,6 @@ def verify_fusion_receipt(path, *, integrity="sha256"):
         raise ArtifactIntegrityError("Receipt does not include the raster lineage")
 
     return receipt
-
-
-CACHE_DIRECTORY = ".fusion-cache"
 
 
 def managed_cache_root(path):

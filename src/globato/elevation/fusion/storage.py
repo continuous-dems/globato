@@ -14,11 +14,11 @@ import tempfile
 
 import rasterio
 from rasterio.windows import Window
+
 from .grid import FusionGrid
 from .schema import FUSION_STATE_BAND_MAP, FUSION_STATE_DATATYPE, FUSION_STATE_VERSION
 from .state import FusionState
 from .validation import validate_fusion_state
-from .lineage import lineage_path, publish_lineage, IDENTITY_TAGS
 
 
 def checked_window(grid, window):
@@ -42,10 +42,16 @@ class FusionStore:
     def __init__(self, dataset):
         self.dataset = dataset
         self.grid = FusionGrid.from_dataset(dataset)
+        from .lineage import lineage_path
+
         self._lineage_attached = (
             bool(dataset.tags().get("GLOBATO_ARTIFACT_ID"))
             or lineage_path(Path(dataset.name).resolve()).exists()
         )
+        from .recovery import checkpoint_path
+
+        self._checkpoint = checkpoint_path(dataset.name)
+        self._checkpoint_attached = self._checkpoint.exists()
 
     @classmethod
     def open(cls, path, mode="r", *, grid=None):
@@ -72,6 +78,9 @@ class FusionStore:
         tags=None,
         overwrite=False,
     ):
+        from .recovery import invalidate_checkpoint
+        from .lineage import IDENTITY_TAGS, lineage_path
+
         path = Path(path)
         if path.exists() and not overwrite:
             raise FileExistsError(path)
@@ -93,6 +102,7 @@ class FusionStore:
             if compress.lower() in ("lzw", "deflate", "zstd"):
                 profile.update(predictor=3)
 
+        invalidate_checkpoint(path)
         with rasterio.open(path, "w", **profile) as dst:
             for name, index in FUSION_STATE_BAND_MAP.items():
                 dst.set_band_description(index, name)
@@ -137,6 +147,7 @@ class FusionStore:
         if state.shape != (int(window.height), int(window.width)):
             raise ValueError("State shape must match write window")
 
+        self._invalidate_checkpoint()
         if self._lineage_attached:
             from .lineage import IDENTITY_TAGS, lineage_path
 
@@ -146,10 +157,17 @@ class FusionStore:
 
         self.dataset.write(state.data, window=window)
 
+    def _invalidate_checkpoint(self):
+        if self._checkpoint_attached:
+            from .recovery import invalidate_checkpoint
+
+            invalidate_checkpoint(self.dataset.name)
+            self._checkpoint_attached = False
+
     def update_tags(self, **tags):
         if {"GLOBATO_DATATYPE", "GLOBATO_FUSION_VERSION"} & tags.keys():
             raise ValueError("Schema tags are reserved")
-
+        self._invalidate_checkpoint()
         self.dataset.update_tags(**tags)
 
     def close(self):
@@ -165,6 +183,9 @@ class FusionStore:
 @contextmanager
 def staged_output(path, *, overwrite=False):
     """Publish only after the writer closes; stage on the destination filesystem."""
+    from .lineage import lineage_path, publish_lineage
+    from .recovery import forget_checkpoint
+
     path = Path(path)
     if path.exists() and not overwrite:
         raise FileExistsError(path)
@@ -173,7 +194,6 @@ def staged_output(path, *, overwrite=False):
     os.close(fd)
     try:
         yield Path(tmp)
-
         if overwrite:
             os.replace(tmp, path)
         else:
@@ -181,7 +201,7 @@ def staged_output(path, *, overwrite=False):
             os.link(tmp, path)
 
         publish_lineage(tmp, path)
-
+        forget_checkpoint(path)
     finally:
         Path(tmp).unlink(missing_ok=True)
         lineage_path(tmp).unlink(missing_ok=True)

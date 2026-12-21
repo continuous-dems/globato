@@ -22,7 +22,9 @@ def state(z, w):
 def test_native_reduction(tmp_path, strategy, expected):
     grid = f.FusionGrid(1, 1, Affine(1, 0, 0, 0, -1, 1), None)
     path = tmp_path / "state.tif"
-    with f.FusionAccumulator(grid, path, strategy=strategy, weight_threshold="2") as a:
+    with f.FusionAccumulator(
+        grid, path, strategy=strategy, weight_threshold="2", checkpoint=True
+    ) as a:
         first = a.update_state(state(10, 1), Window(0, 0, 1, 1))
         second = a.update_state(state(20, 3), Window(0, 0, 1, 1))
         assert first.accepted.all() and second.accepted.all()
@@ -30,10 +32,12 @@ def test_native_reduction(tmp_path, strategy, expected):
         np.testing.assert_allclose(a.store.read().finalize().z, expected)
         a.mark_registered("source")
         assert a.is_registered("source")
+        a.seal_checkpoint()
     with f.FusionAccumulator(
         grid, path, strategy=strategy, weight_threshold="2", resume=True
     ) as a:
         assert a.is_registered("source")
+        a.seal_checkpoint()
     with pytest.raises(ValueError, match="Resume"):
         f.FusionAccumulator(
             grid, path, strategy=strategy, weight_threshold="4", resume=True

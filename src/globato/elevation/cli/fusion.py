@@ -90,8 +90,13 @@ def info_fusion(path, stats, as_json):
 @click.option(
     "--receipt", is_flag=True, help="Require and verify a managed bundle receipt."
 )
+@click.option(
+    "--checkpoint",
+    is_flag=True,
+    help="Require and verify numerical completion checkpoint.",
+)
 @command_errors
-def validate_cmd(paths, deep, lineage, receipt):
+def validate_cmd(paths, deep, lineage, receipt, checkpoint):
     """Validate states and require exact grid compatibility."""
     fusion.validate(paths, deep=deep, lineage=lineage)
     if receipt:
@@ -99,6 +104,10 @@ def validate_cmd(paths, deep, lineage, receipt):
 
         for path in paths:
             verify_fusion_receipt(path)
+
+    if checkpoint:
+        for path in paths:
+            fusion.verify_checkpoint(path)
 
     click.echo(f"Valid: {len(paths)} fusion artifact(s)")
 
