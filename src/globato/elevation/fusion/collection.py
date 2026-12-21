@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
 """
 globato.elevation.fusion.collection
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -96,7 +94,6 @@ class FusionCollection:
             inode = (stat.st_dev, stat.st_ino)
             if inode in inodes:
                 raise ValueError(f"Duplicate hard-linked contribution: {member.path}")
-
             try:
                 with FusionStore.open(member.path, grid=grid) as store:
                     if grid is None:
@@ -156,6 +153,7 @@ class FusionCollection:
             inodes.add(inode)
             seen[member.path] = member
             members.append(member)
+
         if not members:
             raise ValueError("At least one contribution is required")
 
@@ -226,6 +224,7 @@ class FusionCollection:
                         raise ValueError(
                             f"Contribution identity changed: {member.path}"
                         )
+
                     ref[attr] = value
 
             if ref.get("artifact_id") and ref["identity_basis"] in (
@@ -238,7 +237,6 @@ class FusionCollection:
                 ref["group"] = member.group
 
             refs.append(ref)
-
         return refs
 
     def aggregate(
@@ -273,31 +271,54 @@ class FusionCollection:
 
         _distinct_output(accumulator.state_fn, self.paths)
         budget = _input_budget(max_open)
-        with accumulator.lock:
-            for offset in range(0, len(self.members), budget):
-                batch = self.members[offset : offset + budget]
-                with ExitStack() as stack:
-                    readers = [
-                        stack.enter_context(FusionStore.open(m.path, grid=self.grid))
-                        for m in batch
-                    ]
-                    for window in accumulator.store.windows():
-                        current = accumulator.store.read(window)
-                        changed = False
-                        for reader in readers:
-                            result = accumulator.reduce_state(
-                                current.data, reader.read(window).data
-                            )
-                            changed |= bool(result.accepted.any())
+        if accumulator.observer is not None:
+            keys = [
+                m.contribution_id or m.artifact_id or str(m.path) for m in self.members
+            ]
+            if len(set(keys)) != len(keys):
+                raise ValueError("Conflicting provenance membership keys")
 
-                        if changed:
-                            accumulator.store.write(current, window)
-
-                    if registration_key is not None:
-                        for member, reader in zip(batch, readers):
-                            accumulator.mark_registered(
-                                registration_key(member, reader.tags)
+        try:
+            with accumulator.lock:
+                for offset in range(0, len(self.members), budget):
+                    batch = self.members[offset : offset + budget]
+                    with ExitStack() as stack:
+                        readers = [
+                            stack.enter_context(
+                                FusionStore.open(m.path, grid=self.grid)
                             )
+                            for m in batch
+                        ]
+                        for window in accumulator.store.windows():
+                            current = accumulator.store.read(window)
+                            changed = False
+                            for member, reader in zip(batch, readers):
+                                key = (
+                                    member.contribution_id
+                                    or member.artifact_id
+                                    or str(member.path)
+                                )
+                                accumulator.require_observer_identity(key)
+                                result = accumulator.reduce_state(
+                                    current.data, reader.read(window).data
+                                )
+                                changed |= bool(result.accepted.any())
+                                accumulator.notify_reduction(key, window, result)
+
+                            if changed:
+                                accumulator.store.write(current, window)
+
+                        if registration_key is not None:
+                            for member, reader in zip(batch, readers):
+                                accumulator.mark_registered(
+                                    registration_key(member, reader.tags)
+                                )
+
+        except BaseException:
+            if accumulator.observer is not None:
+                accumulator.observer_failed = True
+
+            raise
 
     def reduce(
         self,
@@ -310,6 +331,7 @@ class FusionCollection:
         compress="lzw",
         tags=None,
         registration_key=None,
+        observer=None,
     ):
         _distinct_output(output, self.paths)
         references = self.lineage_inputs()
@@ -322,6 +344,7 @@ class FusionCollection:
                 overwrite=True,
                 compress=compress,
                 tags=tags,
+                observer=observer,
             ) as accumulator:
                 self.reduce_into(
                     accumulator, max_open=max_open, registration_key=registration_key
@@ -343,7 +366,6 @@ class FusionCollection:
         for path in self.paths:
             stat = path.stat()
             occupied_inodes.add((stat.st_dev, stat.st_ino))
-
         for output in outputs:
             path = Path(output)
             canonical = path.resolve()

@@ -36,7 +36,6 @@ from globato.elevation.fusion import (
 )
 from globato.elevation.fusion.operations import finalize
 from globato.elevation.fusion.validation import validate_fusion_state
-from globato.elevation.fusion.lineage import remove_artifact
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +69,8 @@ class StackCombine(FetchHook):
         ndv=-9999,
         source_artifact="side-stack",
         missing="skip",
+        provenance_dir=None,
+        provenance_storage="disk",
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -89,6 +90,8 @@ class StackCombine(FetchHook):
         if self.missing not in {"skip", "error"}:
             raise ValueError("missing must be skip or error")
 
+        self.provenance_dir = provenance_dir
+        self.provenance_storage = provenance_storage
         self._accumulator = None
         self._temporary_paths = []
 
@@ -215,12 +218,39 @@ class StackCombine(FetchHook):
         collection = FusionCollection(sources, grid=grid)
         collection.check_outputs((output_path, state_path), overwrite=True)
         references = collection.lineage_inputs()
+        provenance_path = (
+            self._region_name(self.provenance_dir, region)
+            if self.provenance_dir
+            else None
+        )
+        tracker = tracker_workspace = None
+        if provenance_path is not None:
+            if provenance_path.exists():
+                raise FileExistsError(provenance_path)
+            if any(
+                path.resolve().is_relative_to(provenance_path.resolve())
+                for path in (output_path, state_path)
+            ):
+                raise ValueError(
+                    "Numerical outputs must differ from provenance directory"
+                )
         # Stage both artifacts before publication (not a two-file transaction).
         try:
             work_output = self._temp_path(output_path)
             self._temporary_paths.append(work_output)
             work_state = self._temp_path(state_path)
             self._temporary_paths.append(work_state)
+            if provenance_path is not None:
+                from globato.elevation.provenance import GenerationTracker
+
+                tracker_workspace = tempfile.TemporaryDirectory(
+                    prefix="stack-provenance-"
+                )
+                tracker = GenerationTracker(
+                    grid,
+                    Path(tracker_workspace.name) / "generations",
+                    storage=self.provenance_storage,
+                )
             accumulator = FusionAccumulator(
                 grid,
                 work_state,
@@ -229,6 +259,7 @@ class StackCombine(FetchHook):
                 sparse=False,
                 compress="lzw" if self.compress_state else None,
                 tags={"GLOBATO_VERSION": __version__},
+                observer=tracker,
             )
             self._accumulator = accumulator
             collection.reduce_into(
@@ -267,14 +298,47 @@ class StackCombine(FetchHook):
             os.replace(work_output, output_path)
             publish_lineage(work_output, output_path)
             self._temporary_paths.clear()
+            if tracker is not None:
+                from globato.elevation.provenance import publish_tracker
+                from globato.elevation.provenance.collection import (
+                    member_key,
+                    member_details,
+                )
+                from globato.elevation.provenance.metadata import source_tags
+
+                by_path = {
+                    str(
+                        Path((e.get("artifacts") or {})[self.source_artifact]).resolve()
+                    ): (m, e)
+                    for m, e in entries
+                    if (e.get("artifacts") or {}).get(self.source_artifact)
+                }
+                details = {}
+                for member in collection.members:
+                    item = member_details(member)
+                    if str(member.path) in by_path:
+                        mod, entry = by_path[str(member.path)]
+                        item["tags"].update(source_tags(mod, entry))
+                    details[member_key(member)] = item
+                publish_tracker(
+                    tracker,
+                    provenance_path,
+                    state_path,
+                    inputs=references,
+                    metadata=details,
+                )
         finally:
             self.teardown()
+            if tracker_workspace is not None:
+                tracker_workspace.cleanup()
 
         for _, entry in entries:
             artifacts = entry.setdefault("artifacts", {})
             artifacts[self.name] = str(output_path)
             artifacts["multi_stack"] = str(output_path)
             artifacts["fusion-state"] = str(state_path)
+            if provenance_path is not None:
+                artifacts["spatial-provenance"] = str(provenance_path / "manifest.json")
 
         profiles = sorted(
             {
@@ -314,6 +378,8 @@ class StackCombine(FetchHook):
         if self._accumulator is not None:
             self._accumulator.close()
             self._accumulator = None
+
+        from globato.elevation.fusion.lineage import remove_artifact
 
         for path in self._temporary_paths:
             remove_artifact(path)

@@ -6,7 +6,10 @@ Native contribution reduction policies.
 """
 
 from dataclasses import dataclass
+
 import numpy as np
+from rasterio.windows import Window
+
 from .schema import FUSION_STATE_BAND_INDEX, FUSION_STATE_BANDS
 
 VALID_STRATEGIES = frozenset({"mean", "weighted_mean", "mixed", "supercede"})
@@ -71,3 +74,11 @@ class FusionReduction:
         current[:, merged] += incoming[:, merged]
 
         return StackUpdate(replaced | merged, replaced)
+
+
+@dataclass(frozen=True)
+class ReductionEvent:
+    contribution_id: str
+    window: Window
+    accepted: np.ndarray
+    replaced: np.ndarray
