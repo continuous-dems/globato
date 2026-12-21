@@ -722,7 +722,10 @@ class SideStackGenerate(FetchHook):
             processing = entry.get("_sidestack_processing_identity") or {}
             native = processing.get("native_dataset_id")
             contribution = contribution_from_processing(processing) if native else None
-            reference = {"role": "observations", "identity_basis": "native_processing"}
+            reference: dict[str, Any] = {
+                "role": "observations",
+                "identity_basis": "native_processing",
+            }
             if native:
                 reference["native_dataset_id"] = native
                 # Persist explicit selectors, not arbitrary hook configs (which

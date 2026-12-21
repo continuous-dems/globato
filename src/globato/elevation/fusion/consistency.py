@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 globato.elevation.fusion.consistency
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Independent-acquisition FusionState consistency QC.
 
@@ -23,10 +23,7 @@ from rasterio.windows import Window
 from typing import Any
 
 from fetchez.utils import str2bool
-from fetchez.utils.identity import make_id
-from fetchez.artifacts import ArtifactWorkspace
 
-from globato.elevation.artifacts import require_writable_output
 from .collection import FusionCollection
 from .grid import FusionGrid
 from .storage import FusionStore
@@ -48,16 +45,6 @@ from .consistency_debug import (
     debug_profile,
     initialize_debug,
 )
-from .lineage import (
-    make_lineage,
-    write_lineage,
-    publish_lineage,
-    remove_artifact,
-    IDENTITY_TAGS,
-    write_record,
-    write_json,
-)
-
 
 logger = logging.getLogger(__name__)
 
@@ -433,17 +420,30 @@ class CollectionConsistency(ConsistencyScoring):
         Group membership is supplied by the collection, not inferred from filenames.
         The caller owns entry metadata and decides how to publish these results.
         """
+        from .lineage import (
+            make_lineage,
+            write_lineage,
+            publish_lineage,
+            remove_artifact,
+            IDENTITY_TAGS,
+            write_record,
+            write_json,
+        )
+        from fetchez.identity import make_id
+
         paths = [str(path) for path in collection.paths]
         references_by_source = collection.lineage_inputs(include_groups=True)
         candidates = [
             (member.metadata, str(member.path)) for member in collection.members
         ]
         membership = {str(member.path): member.group for member in collection.members}
+        from globato.elevation.artifacts import require_writable_output
+        from fetchez.artifacts import ArtifactWorkspace
+
         root = Path(root)
         require_writable_output(root)
         if self.debug_dir:
             require_writable_output(self.debug_dir)
-
         root.mkdir(parents=True, exist_ok=True)
         results: dict[str, Any] = {}
         identity = []
@@ -467,7 +467,6 @@ class CollectionConsistency(ConsistencyScoring):
                 {"inputs": identity, "settings": self._settings()}, sort_keys=True
             ).encode()
         ).hexdigest()[:20]
-
         context = make_lineage(
             collection.grid,
             "consistency-context",
@@ -491,6 +490,8 @@ class CollectionConsistency(ConsistencyScoring):
 
         logger.info("Fusion groups built.")
 
+        # Temporary peer states belong to this invocation, not a shared
+        # deterministic filename another concurrent QC run may overwrite.
         with ExitStack() as stack:
             reference_root = (
                 root
@@ -499,7 +500,6 @@ class CollectionConsistency(ConsistencyScoring):
                     ArtifactWorkspace(parent=root, prefix=".fusion-consistency-")
                 ).path
             )
-
             global_path = reference_root / f"fusion_consistency_global_{key}.tif"
             group_outputs = {
                 group_key: reference_root
@@ -507,7 +507,6 @@ class CollectionConsistency(ConsistencyScoring):
                 for group_key, members in groups.items()
                 if len(members) > 1
             }
-
             references = stack.enter_context(
                 collection.references(
                     global_path,
@@ -517,11 +516,9 @@ class CollectionConsistency(ConsistencyScoring):
                     max_open=max_open,
                 )
             )
-
             group_paths = {
                 key: str(path) for key, path in references.group_paths.items()
             }
-
             group_health = {
                 group_key: self._group_health(path, str(global_path))
                 for group_key, path in group_paths.items()
@@ -562,7 +559,6 @@ class CollectionConsistency(ConsistencyScoring):
                     settings=settings,
                     contribution=effective,
                 )
-
                 _distinct_output(qc_path, [*paths, global_path, *group_paths.values()])
                 populated = adjusted_cells = removed_cells = 0
                 internal_counts = {
@@ -636,10 +632,8 @@ class CollectionConsistency(ConsistencyScoring):
                         )
                         tags.pop("GLOBATO_SIDESTACK_HASH", None)
                         tags.pop("GLOBATO_SIDESTACK_IDENTITY", None)
-
                         for identity_tag in IDENTITY_TAGS:
                             tags.pop(identity_tag, None)
-
                         compression = (
                             src.compression.value.lower() if src.compression else None
                         )
@@ -716,9 +710,8 @@ class CollectionConsistency(ConsistencyScoring):
                 finally:
                     remove_artifact(staging)
 
-                    if debug_this:
-                        if debug_staging and os.path.exists(debug_staging):
-                            os.unlink(debug_staging)
+                    if debug_staging and os.path.exists(debug_staging):
+                        os.unlink(debug_staging)
 
                 if adjusted_cells == 0 and self.reuse_unchanged:
                     remove_artifact(qc_path)
@@ -758,7 +751,6 @@ class CollectionConsistency(ConsistencyScoring):
                     internal_counts["internal_adjusted"],
                     internal_counts["external_protected"],
                 )
-
         report = root / f"fusion_consistency_results_{key}.json"
         for result in results.values():
             result["lineage"]["report_path"] = str(report.resolve())
