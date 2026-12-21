@@ -439,7 +439,7 @@ class CollectionConsistency(ConsistencyScoring):
         membership = {str(member.path): member.group for member in collection.members}
         root = Path(root)
         root.mkdir(parents=True, exist_ok=True)
-        results = {}
+        results: dict[str, Any] = {}
         identity = []
 
         for entry, path in candidates:

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### ADDED
+## ADDED
 * Introduce shared elevation contribution, fusion and artifact identities using Fetchez's native identity functionality.
 * Add versioned fusion lineage manifests recording operation inputs, settings and artifact dependencies.
 * Add `globato fusion lineage` and optional lineage validation.
