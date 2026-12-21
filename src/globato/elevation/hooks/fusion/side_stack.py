@@ -696,7 +696,8 @@ class SideStackGenerate(FetchHook):
         else:
             workspace = ArtifactWorkspace(cache_dir, prefix=".sidestack-")
             workspace.__enter__()
-            tmp_path = str(workspace.path / "state.tif")
+            if workspace.path is not None:
+                tmp_path = str(workspace.path / "state.tif")
         try:
             with FusionAccumulator(
                 FusionGrid.from_profile(profile),
