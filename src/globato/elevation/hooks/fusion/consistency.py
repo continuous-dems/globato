@@ -7,7 +7,9 @@ Fetchez adapter for collection consistency scoring.
 
 from pathlib import Path
 import logging
+
 from fetchez.hooks import FetchHook
+
 from globato.elevation.fusion.collection import FusionCollection, FusionContribution
 from globato.elevation.fusion.grouping import source_group_key as _group_key
 from globato.elevation.fusion.consistency import (
@@ -168,13 +170,11 @@ class FusionConsistency(CollectionConsistency, FetchHook):
             path = (entry.get("artifacts") or {}).get(self.source_artifact)
             if not path:
                 continue
-
             path = str(Path(path).resolve())
             if not Path(path).is_file():
                 raise FileNotFoundError(
                     f"QC source artifact is not materialized: {path}"
                 )
-
             group = _group_key(entry, path, self.group_by)
             associated = duplicates.setdefault(path, [])
             if not associated:
@@ -184,6 +184,7 @@ class FusionConsistency(CollectionConsistency, FetchHook):
                 raise ValueError(f"Conflicting groups for {path}")
 
             associated.append(entry)
+
         if not candidates:
             logger.info("fusion_consistency: no %s artifacts", self.source_artifact)
             return entries
@@ -206,6 +207,10 @@ class FusionConsistency(CollectionConsistency, FetchHook):
                 entry.setdefault("metadata", {})["fusion_consistency"] = result[
                     "metrics"
                 ].copy()
+                entry["_fusion_consistency_lineage"] = result["lineage"]
+                artifacts["fusion-consistency-lineage"] = result["lineage"][
+                    "report_path"
+                ]
 
         return entries
 

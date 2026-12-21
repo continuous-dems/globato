@@ -1,21 +1,25 @@
 """
-globato.elevation.hooks.multi_stack
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+globato.elevation.hooks.fusion.multi_stack
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Fetchez MultiStack orchestration and legacy accumulator compatibility.
 """
 
 from __future__ import annotations
+
 import json
 import logging
 import os
 import tempfile
 import threading
+
 import numpy as np
 import rasterio
+
 from fetchez.hooks import FetchHook
 from fetchez.spatial import Region, parse_increment_pair
 from fetchez.utils import BOLD, CYAN, colorize, format_dataset_id, str2bool
+
 from globato import __version__
 from globato.elevation.fusion import (
     FusionGrid,
@@ -71,9 +75,11 @@ class MultiStackAccumulator(FusionAccumulator):
         self.xcount, self.ycount, self.dst_gt = self.region.geo_transform(
             x_inc=self.x_inc, y_inc=self.y_inc, node="grid"
         )
+
         self.transform = rasterio.transform.from_origin(
             self.dst_gt[0], self.dst_gt[3], self.dst_gt[1], abs(self.dst_gt[5])
         )
+
         grid = FusionGrid(self.xcount, self.ycount, self.transform, crs)
         self._persistent_state = state_fn is not None
         if state_fn is None:
@@ -85,7 +91,6 @@ class MultiStackAccumulator(FusionAccumulator):
             )
             os.close(fd)
             os.unlink(state_fn)
-
         os.makedirs(os.path.dirname(os.path.abspath(state_fn)), exist_ok=True)
         super().__init__(
             grid,
@@ -104,7 +109,7 @@ class MultiStackAccumulator(FusionAccumulator):
         return FusionState(data).to_mapping()
 
     def finalize(self, ndv=-9999, *, statistics=True):
-        self.close()
+        self.record_stream_lineage()
         from globato.elevation.fusion.operations import finalize
 
         finalize(
@@ -278,6 +283,7 @@ class MultiStackHook(FetchHook):
             base, ext = os.path.splitext(self.output)
             if region_str not in base:
                 self.output = f"{base}_{region_str}{ext}"
+
             self._init_accumulator(region)
 
         for mod, entry in entries:
@@ -300,6 +306,7 @@ class MultiStackHook(FetchHook):
                 entry["stream"] = self._intercept(
                     entry.get("stream"),
                     dataset_id,
+                    self._lineage_reference(mod, entry, dataset_id),
                 )
 
             entry.setdefault("artifacts", {})[self.name] = self.output
@@ -308,7 +315,34 @@ class MultiStackHook(FetchHook):
 
         return entries
 
-    def _intercept(self, stream, dataset_id):
+    def _lineage_reference(self, mod, entry, registration):
+        from fetchez.entry import dataset_id as native_dataset_id, source_id
+
+        reference = dict(
+            role="observations",
+            identity_basis="stream_registration",
+            legacy_registration=registration,
+            drop_classes=list(self.drop_classes),
+        )
+        try:
+            reference["dataset_id"] = native_dataset_id(entry)
+        except (ValueError, TypeError, OSError):
+            pass
+
+        try:
+            reference["source_id"] = source_id(entry)
+        except (ValueError, TypeError, OSError):
+            pass
+
+        if callable(getattr(mod, "module_id", None)):
+            try:
+                reference["module_id"] = str(mod.module_id())
+            except (ValueError, TypeError, OSError):
+                pass
+
+        return reference
+
+    def _intercept(self, stream, dataset_id, lineage_reference=None):
         """Feed point or FusionState chunks into the accumulator and pass through."""
 
         count = 0
@@ -420,7 +454,9 @@ class MultiStackHook(FetchHook):
         )
 
         if self._accumulator and dataset_id:
-            self._accumulator.mark_registered(dataset_id)
+            self._accumulator.mark_registered(
+                dataset_id, lineage_reference=lineage_reference
+            )
 
     def teardown(self):
         if self._accumulator is None:

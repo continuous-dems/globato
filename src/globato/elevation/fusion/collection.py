@@ -1,3 +1,5 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
 """
 globato.elevation.fusion.collection
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -7,7 +9,7 @@ Ordered collections of materialized FusionStates, not an identity registry.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Mapping
 from types import MappingProxyType
@@ -16,6 +18,14 @@ from contextlib import ExitStack, contextmanager
 from .storage import FusionStore, staged_output
 from .operations import _distinct_output, _input_budget, combine
 from .accumulator import FusionAccumulator
+from .lineage import (
+    input_reference,
+    make_lineage,
+    write_lineage,
+    remove_artifact,
+    lineage_path,
+    read_lineage,
+)
 
 
 @dataclass(frozen=True)
@@ -25,6 +35,10 @@ class FusionContribution:
     path: Path
     group: str | None = None
     metadata: Mapping = field(default_factory=dict, compare=False)
+    contribution_id: str | None = None
+    source_id: str | None = None
+    dataset_id: str | None = None
+    artifact_id: str | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "path", Path(self.path).resolve())
@@ -34,6 +48,10 @@ class FusionContribution:
             raise ValueError("Contribution group must be a nonempty string")
 
         object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
+        for name in ("source_id", "dataset_id", "contribution_id", "artifact_id"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"{name} must be a nonempty string")
 
 
 class FusionCollection:
@@ -41,13 +59,16 @@ class FusionCollection:
 
     Repeated resolved paths are collapsed in first-occurrence order; conflicting
     group assignments are rejected. Distinct hard links are rejected rather than
-    assumed to represent independent observations. No source identity inference.
+    assumed to represent independent observations. Repeated declared identities
+    across distinct paths require explicit resolution; no content equivalence is inferred.
     """
 
     def __init__(self, contributions, *, grid=None):
         members = []
         seen = {}
         inodes = set()
+        declared = {}
+        bound_paths = set()
         for item in contributions:
             member = (
                 item
@@ -55,8 +76,20 @@ class FusionCollection:
                 else FusionContribution(item)
             )
             if member.path in seen:
-                if seen[member.path].group != member.group:
-                    raise ValueError(f"Conflicting groups for {member.path}")
+                if seen[member.path].group != member.group or any(
+                    getattr(member, key) is not None
+                    and getattr(member, key) != getattr(seen[member.path], key)
+                    for key in (
+                        "contribution_id",
+                        "artifact_id",
+                        "source_id",
+                        "dataset_id",
+                    )
+                ):
+                    raise ValueError(
+                        f"Conflicting groups or identities for {member.path}"
+                    )
+
                 continue
 
             stat = member.path.stat()
@@ -68,21 +101,68 @@ class FusionCollection:
                 with FusionStore.open(member.path, grid=grid) as store:
                     if grid is None:
                         grid = store.grid
+
+                    values = {}
+                    bound = (
+                        read_lineage(member.path)
+                        if lineage_path(member.path).exists()
+                        else None
+                    )
+                    for attr, tag in (
+                        ("contribution_id", "GLOBATO_CONTRIBUTION_ID"),
+                        ("artifact_id", "GLOBATO_ARTIFACT_ID"),
+                        ("source_id", "GLOBATO_SOURCE_ID"),
+                        ("dataset_id", "GLOBATO_DATASET_ID"),
+                    ):
+                        tagged = (
+                            (bound.get(attr) if bound is not None else None)
+                            if attr in ("artifact_id", "contribution_id")
+                            else store.tags.get(tag) or None
+                        )
+                        explicit = getattr(member, attr)
+                        if explicit and tagged and explicit != tagged:
+                            raise ValueError(f"Conflicting declared {attr}")
+
+                        values[attr] = explicit or tagged
+
+                    if bound:
+                        bound_paths.add(member.path)
+                        observations = [
+                            ref
+                            for ref in bound["inputs"]
+                            if ref.get("role") == "observations"
+                        ]
+                        if len(observations) == 1:
+                            for attr in ("source_id", "dataset_id"):
+                                if not values[attr]:
+                                    values[attr] = observations[0].get(attr)
+
+                    member = replace(member, **values)
             except ValueError as exc:
                 raise ValueError(
                     f"Incompatible FusionState artifact {member.path}: {exc}"
                 ) from exc
 
+            for attr in ("artifact_id", "contribution_id"):
+                value = getattr(member, attr)
+                if value and (attr, value) in declared:
+                    raise ValueError(
+                        f"Repeated declared {attr}: {value}; explicit resolution required"
+                    )
+
+                if value:
+                    declared[attr, value] = member.path
+
             inodes.add(inode)
             seen[member.path] = member
             members.append(member)
-
         if not members:
             raise ValueError("At least one contribution is required")
 
         self.members = tuple(members)
         self.grid = grid
         self._by_path = seen
+        self._bound_paths = frozenset(bound_paths)
         self._order = {member.path: i for i, member in enumerate(self.members)}
 
     @property
@@ -107,7 +187,20 @@ class FusionCollection:
             )
             member = self._by_path.get(path)
             if member is None or (
-                isinstance(item, FusionContribution) and item != member
+                isinstance(item, FusionContribution)
+                and (
+                    item.group != member.group
+                    or any(
+                        getattr(item, key) is not None
+                        and getattr(item, key) != getattr(member, key)
+                        for key in (
+                            "contribution_id",
+                            "artifact_id",
+                            "source_id",
+                            "dataset_id",
+                        )
+                    )
+                )
             ):
                 raise ValueError("Subset must contain known contributions")
 
@@ -116,15 +209,55 @@ class FusionCollection:
         ordered = sorted(selected.values(), key=lambda member: self._order[member.path])
         return FusionCollection(ordered, grid=self.grid)
 
+    def lineage_inputs(self, *, role="observations", include_groups=False):
+        refs = []
+        for member in self.members:
+            ref = input_reference(member.path, role=role)
+            if (
+                member.path in self._bound_paths
+                and ref["identity_basis"] != "manifest_bound"
+            ):
+                raise ValueError(f"Contribution lineage disappeared: {member.path}")
+
+            for attr in ("source_id", "dataset_id", "contribution_id", "artifact_id"):
+                value = getattr(member, attr)
+                if value:
+                    if ref.get(attr) and ref[attr] != value:
+                        raise ValueError(
+                            f"Contribution identity changed: {member.path}"
+                        )
+                    ref[attr] = value
+
+            if ref.get("artifact_id") and ref["identity_basis"] in (
+                "legacy_fingerprint",
+                "unbound_tags_fingerprint",
+            ):
+                ref["identity_basis"] = "caller_declared"
+
+            if include_groups:
+                ref["group"] = member.group
+
+            refs.append(ref)
+
+        return refs
+
     def aggregate(
         self, output, *, overwrite=False, max_open=None, role="collection-global"
     ):
         """Add sufficient statistics, never apply priority policies."""
         _distinct_output(output, self.paths)
+        references = self.lineage_inputs()
         with staged_output(output, overwrite=overwrite) as tmp:
             combine(self.paths, tmp, overwrite=True, max_open=max_open)
             with FusionStore.open(tmp, "r+", grid=self.grid) as store:
                 store.update_tags(GLOBATO_FUSION_ROLE=role)
+
+            write_lineage(
+                tmp,
+                make_lineage(
+                    self.grid, "aggregate", references, settings={"role": role}
+                ),
+            )
 
         return Path(output)
 
@@ -179,6 +312,7 @@ class FusionCollection:
         registration_key=None,
     ):
         _distinct_output(output, self.paths)
+        references = self.lineage_inputs()
         with staged_output(output, overwrite=overwrite) as tmp:
             with FusionAccumulator(
                 self.grid,
@@ -192,6 +326,13 @@ class FusionCollection:
                 self.reduce_into(
                     accumulator, max_open=max_open, registration_key=registration_key
                 )
+                settings = dict(
+                    strategy=accumulator.strategy, weight_tiers=accumulator.wts.tolist()
+                )
+
+            write_lineage(
+                tmp, make_lineage(self.grid, "reduce", references, settings=settings)
+            )
 
         return Path(output)
 
@@ -270,10 +411,11 @@ class FusionCollection:
             yield CollectionReferences(
                 Path(global_output), MappingProxyType(group_paths)
             )
+
         finally:
             if not keep:
                 for path in reversed(created):
-                    path.unlink(missing_ok=True)
+                    remove_artifact(path)
 
 
 @dataclass(frozen=True)

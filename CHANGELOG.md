@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### ADDED
+## ADDED
+* Introduce shared elevation contribution, fusion and artifact identities using Fetchez's native identity functionality.
+* Add versioned fusion lineage manifests recording operation inputs, settings and artifact dependencies.
+* Add `globato fusion lineage` and optional lineage validation.
+* Record consistency QC reference evidence and unchanged contribution decisions independently of observation provenance.
 * Introduce `FusionCollection` for shared contribution selection, grouping, aggregation, reduction and independent reference construction.
 * Add `globato fusion group` and `globato fusion consistency` commands.
 * Expose collection consistency scoring and local finalized elevation quality factors through the public elevation fusion API.
@@ -31,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `stack_qc_review` hook: optional HTML review (before/after hillshades) of Stack QC results, written after the final DEM; recipes and `globato build` add it with fetchez's `ensure-hook` modifier.
 
 ### CHANGED
+* Extend FusionCollection with identity-aware contribution descriptors and explicit identity conflict detection.
+* Integrate operation lineage into fusion accumulation, side-stack generation, stack combination, consistency and finalization.
+* Preserve existing cache identities and legacy artifact compatibility during the identity migration.
 * Migrate stack combination and FusionState consistency QC to the shared collection and accumulation infrastructure.
 * Consolidate MultiStack support and consistency weighting into the elevation subsystem.
 * Reuse canonical FusionState arithmetic, finalization and storage throughout consistency processing while retaining existing scientific behavior and diagnostic schemas.

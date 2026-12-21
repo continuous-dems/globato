@@ -1,6 +1,18 @@
-"""Public elevation fusion API, independent of hook execution."""
+"""
+globato.elevation.fusion
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Public elevation fusion API, independent of hook execution.
+"""
 
 from .grid import FusionGrid
+from .identity import (
+    contribution_id,
+    contribution_from_processing,
+    fusion_id,
+    artifact_id,
+)
+from .lineage import make_lineage, read_lineage, write_lineage, lineage_path
 from .operations import (
     accumulate,
     combine,
@@ -60,6 +72,14 @@ from .validation import (
 
 __all__ = [
     "FusionGrid",
+    "contribution_id",
+    "contribution_from_processing",
+    "fusion_id",
+    "artifact_id",
+    "make_lineage",
+    "read_lineage",
+    "write_lineage",
+    "lineage_path",
     "FusionAccumulator",
     "FusionCollection",
     "FusionContribution",
