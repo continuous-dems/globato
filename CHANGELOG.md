@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## ADDED
+* Introduce a shared elevation provenance subsystem for observation coverage, spatial contribution tracking, persistent masks and provenance rendering.
+* Add generation-based provenance tracking using authoritative fusion reduction decisions, including support for supercede.
+* Add portable provenance manifests with mask integrity validation and lineage references.
+* Add `globato fusion provenance build`, `info` and `render` commands.
+* Support optional live provenance tracking in `multi_stack`, `stack_combine` and `fusion reduce`.
 * Introduce shared elevation contribution, fusion and artifact identities using Fetchez's native identity functionality.
 * Add versioned fusion lineage manifests recording operation inputs, settings and artifact dependencies.
 * Add `globato fusion lineage` and optional lineage validation.
@@ -35,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `stack_qc_review` hook: optional HTML review (before/after hillshades) of Stack QC results, written after the final DEM; recipes and `globato build` add it with fetchez's `ensure-hook` modifier.
 
 ### CHANGED
+* Consolidate existing provenance hooks around shared elevation coverage, mask storage, tier tracking and rendering functionality.
+* Reuse canonical FusionGrid and PointPixels interfaces throughout provenance processing.
+* Retain legacy provenance formats and hook compatibility while introducing authoritative reduction tracking.
 * Extend FusionCollection with identity-aware contribution descriptors and explicit identity conflict detection.
 * Integrate operation lineage into fusion accumulation, side-stack generation, stack combination, consistency and finalization.
 * Preserve existing cache identities and legacy artifact compatibility during the identity migration.
