@@ -161,6 +161,39 @@ def test_independent_groups_need_no_barrier_selection_until_interpolation(tmp_pa
         )
 
 
+@pytest.mark.slow
+def test_river_reuses_selected_group_without_changing_publication(tmp_path):
+    from globato.hooks.rasters.river_source import RiverSourceHook
+
+    recipe, _, _ = global_recipe(tmp_path, groups=True)
+    invoke(tmp_path, recipe)
+    root = tmp_path / "out"
+    index = next(root.rglob("coast_mask_groups_index.json"))
+    stack = next(root.glob("combined*.tif"))
+    artifacts = {"coast_mask_groups_index": str(index)}
+    entries = [(None, {"artifacts": artifacts.copy()})]
+    with rasterio.open(stack) as ds:
+        w, s, e, n = ds.bounds
+
+    def select(group, margin=0):
+        hook = RiverSourceHook(coast_mask_group=group, osm_margin_cells=margin)
+        return hook._water_topology(entries, stack, f"{w}/{e}/{s}/{n}", None, None)
+
+    for group in ("authority", "other"):
+        expected = select_group_barrier({"artifacts": artifacts.copy()}, group, stack)
+        assert select(group) == expected
+    assert entries[0][1]["artifacts"] == artifacts
+    with pytest.raises(ValueError, match="Unknown/incomplete"):
+        select("absent")
+    with pytest.raises(ValueError, match="buffered"):
+        select("authority", 9999)
+    with pytest.raises(ValueError, match="Choose"):
+        RiverSourceHook(coast_mask_group="authority", osm_topology=str(index))
+    entries.append((None, {"artifacts": {}}))
+    with pytest.raises(ValueError, match="group index"):
+        select("authority")
+
+
 def test_global_configuration_cannot_be_put_on_source_declaration():
     with pytest.raises(TypeError):
         CoastMaskSource("a", evidence=True, mask="osm")

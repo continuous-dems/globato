@@ -608,7 +608,7 @@ def test_binary_water_alignment(tmp_path, mixed, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "coastal,local_nhd", [(False, False), (True, False), (False, True)]
+    "coastal,local_nhd", [(False, False), (True, False), (False, True), (True, True)]
 )
 def test_automatic_domain_and_resume(tmp_path, coastal, local_nhd):
     from globato.bathy.science.shared.prepared import run_prepared
@@ -650,10 +650,9 @@ def test_automatic_domain_and_resume(tmp_path, coastal, local_nhd):
             crs=channel.crs,
         )
     channel = channel.to_crs(4326 if coastal else 4269)
-    channel.to_file(tmp_path / "osm.geojson")
-    config.update(
-        osm_topology="osm.geojson", osm_resolution=0.00005, osm_margin_cells=2
-    )
+    topology = "refined_topology.gpkg" if coastal and local_nhd else "osm.geojson"
+    channel.to_file(tmp_path / topology)
+    config.update(osm_topology=topology, osm_resolution=0.00005, osm_margin_cells=2)
     options = dict(
         inputs_file=inputs, out_dir=tmp_path / "auto", cache_root=tmp_path / "cache"
     )
