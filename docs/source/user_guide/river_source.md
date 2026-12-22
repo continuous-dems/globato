@@ -187,7 +187,7 @@ inputs can be used. No Coast Mask hook or online acquisition is required.
 
 | Field | Requirement |
 | --- | --- |
-| `osm_topology` | Local GeoJSON containing valid classified OSM polygons, in EPSG:4326 or EPSG:4269. Use the `class` attribute from the topology output of `osm_landmask`, not a binary coastline. |
+| `osm_topology` | Local GeoJSON or single-layer GeoPackage containing classified water and land polygons, in EPSG:4326 or EPSG:4269. Use the `class` attribute from the topology output of `osm_landmask`, not a binary coastline. |
 | `osm_resolution` | Positive geographic raster increment in degrees. |
 | `osm_margin_cells` | Nonnegative integer number of cells surrounding `source_aoi` on the geographic water grid. Supply sufficient coverage for the river-to-ocean connection if present. |
 
@@ -397,6 +397,25 @@ absolute paths for both `nhd_flowlines` and `nhd_areas`, plus `osm_topology`.
 Either the NHD pair or OSM can also be supplied independently. A valid inland
 response can lack coastline. If background classification needs GMRT, the
 elevation must be finite. Acquisition errors stop the hook.
+
+To reuse a completed Coast Refine group, run `river_source` after
+`coast_mask_refine` and measured stacking. Set `coast_mask_group` to the
+published name in place of `osm_topology`. For example, if the group is
+named `coastline` and covers the source area without a margin, use
+
+```yaml
+- name: river_source
+  args:
+    coast_mask_group: coastline
+    osm_margin_cells: 0
+```
+
+River reads the group's classified `refined_topology.gpkg` directly. The
+publication must match the measured grid CRS (EPSG:4269 or EPSG:4326)
+and cover the measured grid and source area including the requested margin.
+Keep enough water extent to capture the outlet. An unknown group or
+insufficient coverage stops the run. River does not fetch a replacement
+coastline. NHD inputs and the existing estuary checks still apply.
 
 When River runs, the catalog receives `river_request` and `river_run` on success.
 A ready result also publishes `river_source`, `river_support` and
