@@ -290,7 +290,7 @@ def raster_blend(
 ):
     """Blend rasters (Src -> Aux)."""
 
-    from globato.raster.hooks.blend import RasterBlend
+    from globato.dem.hooks.blend import RasterBlend
 
     hook = RasterBlend(
         aux_path=aux,
