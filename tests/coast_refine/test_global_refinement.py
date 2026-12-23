@@ -163,7 +163,7 @@ def test_independent_groups_need_no_barrier_selection_until_interpolation(tmp_pa
 
 @pytest.mark.slow
 def test_river_reuses_selected_group_without_changing_publication(tmp_path):
-    from globato.hooks.rasters.river_source import RiverSourceHook
+    from globato.bathy.hooks.river_source import RiverSourceHook
 
     recipe, _, _ = global_recipe(tmp_path, groups=True)
     invoke(tmp_path, recipe)
