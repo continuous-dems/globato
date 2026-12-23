@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ## ADDED
+* Expanded the shared `globato.elevation` subsystem as the foundation for elevation processing, accumulation, fusion and provenance across Globato.
+* Added support for constructing a `FusionGrid` with an explicit processing CRS independently of the Region's horizontal CRS, including support for compound horizontal/vertical reference systems.
+* Added serialized `FusionGrid` reconstruction through `FusionGrid.from_dict()`.
+* Added a dedicated Stack QC working-state interface for incremental block reconstruction using the shared fusion storage and reduction APIs.
+* Expanded regression coverage for subsystem integration, compound CRS handling, artifact preservation, sparse FusionState storage and exact numerical reconstruction.
 * Introduce verified FusionState completion checkpoints using Fetchez artifact receipts.
 * Add persistent working-state tracking, writer locking and explicit accumulator completion.
 * Add `globato fusion validate --checkpoint` and lifecycle status inspection.
@@ -47,6 +52,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `stack_qc_review` hook: optional HTML review (before/after hillshades) of Stack QC results, written after the final DEM; recipes and `globato build` add it with fetchez's `ensure-hook` modifier.
 
 ### CHANGED
+* Reorganized Globato into domain-oriented subsystems: `elevation`, `dem`, `bathy`, `coast_refine`, `qc`, `raster` and `viz`, replacing the former top-level hook, module, stream and recipe organization.
+* Relocated elevation providers, point-stream readers, reader profiles, filters, fusion hooks and provenance functionality into `globato.elevation`.
+* Consolidated DEM interpolation, build recipes, presets, modifiers and product-specific bundles into `globato.dem`.
+* Separated general raster processing and visualization functionality from DEM-specific processing.
+* Updated Fetchez extension registration, CLI integration, internal imports and tests to reflect the new package structure.
+* Unified side-stack grid construction and point-stream accumulation around the canonical `FusionGrid`, including CRS-aware increment parsing.
+* Migrated River Bathy weighted accumulation and combination to the native elevation fusion APIs, removing the need for an intermediate Fetchez accumulation pipeline.
+* Migrated Coast Refine evidence accumulation to the shared `FusionAccumulator` and `FusionStore` interfaces, including completed-state validation where required.
+* Updated Stack QC to reconstruct private working FusionStates independently of the MultiStack ingestion/resume lifecycle, preserving incremental block reuse and native reduction semantics.
+* Updated Stack QC source-grid readers and test fixtures to conform to the shared FusionState schema and validation contracts.
 * Harden MultiStack resume, source registration and cancellation handling.
 * Reject incomplete FusionStates during collection processing and completed artifact publication.
 * Preserve contribution lineage across verified resumed accumulation.
@@ -71,12 +86,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `multi_stack` dataset ids include an entry's `contribution_id` when it has one; ids of other entries are unchanged.
 
 ### FIXED
+* Fixed inconsistent CRS handling between side-stack grid resolution and point-stream accumulation when Regions use horizontal-only CRS definitions.
+* Fixed unintended registration of fine-resolution Stack QC grids as ordinary DEM-grid `side-stack` artifacts.
+* Fixed Stack QC incremental reconstruction incompatibilities with the completed-checkpoint requirements of native fusion accumulation.
+* Fixed visualization and review test isolation following the relocation of scientific and processing components.
+* Updated legacy regression tests to validate resolved grid geometry and numerical behavior rather than retired implementation details.
 * Fixed build cli's default target_srs to be None so it doesn't override what is specified in the preset.
 * Corrected `globato-dem` artifact-chain validation to avoid incorrectly comparing a QC stage's input artifact against its own output when validating sequential QC stages.
 * `side_stack` added point chunks that revisit cells by overwriting them, losing earlier soundings; it now adds them. Its cache key also includes the source's processing identity (CRS, module hooks and their arguments, weights), so changing any of these rebuilds the side-stack (cache version 3, so older caches are rebuilt once). It also checks the input CRS and grid and publishes the cache file under a lock.
 * `ms_binary_cudem` left the coarsest tier without a weight, and raised IndexError, when the given weights ended in 0 with fewer entries than tiers (e.g. `[0, 0, 0]` for four resolutions).
 * `stack_combine` and `fusion-provenance` with `missing: error` failed when a Stack QC source had no points in the tile (no `qc-side-stack` was written for it). Stack QC now checks that such a grid really has no points and publishes an empty FusionState for it as `qc-side-stack` (the grid itself when it is already on the DEM grid), so consumers need nothing from Stack QC. A recorded QC grid whose file is missing is now an error instead of being treated as empty. `fusion-provenance` also rejected one file stacked as several contributions (e.g. lidar split by class or weight); each now gets its own source mask, identified by its side-stack hash.
 * `fusion-provenance` gave every source that contributed nothing (a FusionState tagged `GLOBATO_POINT_COUNT=0`) an empty mask band in its VRT; the vector output already left them out. It now skips them, and refuses when every selected contribution is empty.
+
+### Compatibility
+
+* Python imports referencing the former `globato.hooks`, `globato.modules`, `globato.streams` and `globato.recipes` namespaces must be updated to their corresponding subsystem locations.
+* River Bathy now publishes its modeled contribution and combined elevation products independently, preserving the original measured stack and FusionState. Recipes that previously relied on automatic replacement of `multi_stack` or `stack_combine` should explicitly select `river_stack` when producing a River-enhanced DEM.
+* FusionState readers and consumers enforce the shared schema and spatial contracts. Custom scientific integrations and synthetic fixtures should use the native elevation APIs when creating or modifying FusionState artifacts.
 
 ## [0.6.1 - 12-03-2026]
 
