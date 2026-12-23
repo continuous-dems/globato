@@ -140,7 +140,7 @@ def perspecto_hillshade(
     """
 
     try:
-        from .geohillshade import GeoHillshade
+        from globato.viz.perspecto.hooks.geohillshade import GeoHillshade
     except ImportError as e:
         click.secho(f"Error importing GeoHillshade: {e}", fg="red")
         sys.exit(1)
@@ -225,7 +225,7 @@ def perspecto_colorbar(
     """
 
     try:
-        from .colorbar import ColorBar
+        from globato.viz.perspecto.hooks.colorbar import ColorBar
     except ImportError as e:
         click.secho(f"Error importing ColorBar: {e}", fg="red")
         sys.exit(1)
@@ -305,7 +305,7 @@ def perspecto_points(src, filters, region, is_3d, outliers, out):
     from fetchez.registry import ReaderRegistry
 
     try:
-        from .pc import PointCloudViz
+        from globato.viz.perspecto.hooks.pc import PointCloudViz
     except ImportError as e:
         click.secho(f"Error importing PointCloudViz: {e}", fg="red")
         sys.exit(1)
