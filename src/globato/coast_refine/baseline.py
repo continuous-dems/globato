@@ -161,7 +161,7 @@ def load_baseline(mask, context, cache, *, polygon_class=None):
         )
     source = None if is_osm else Path(mask).expanduser().resolve(strict=True)
     if is_osm:
-        from globato.modules import osm_landmask
+        from globato.elevation.modules import osm_landmask
 
         osm_owner_sha256 = digest(Path(osm_landmask.__file__))
     else:

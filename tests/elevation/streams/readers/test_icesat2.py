@@ -14,8 +14,8 @@ from shapely.strtree import STRtree
 
 import fetchez
 from fetchez.modules import earthdata
-from globato.streams.readers import icesat2
-from globato.streams.readers.icesat2 import (
+from globato.elevation.streams.readers import icesat2
+from globato.elevation.streams.readers.icesat2 import (
     ATL03Reader,
     PHOTON_CLASSES,
     _as_atl24_time,

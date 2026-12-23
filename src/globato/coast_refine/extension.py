@@ -55,7 +55,7 @@ def settings(distance=0, minimum_z=0.25, method="fixed", slope_window_m=30):
 
 def _stack_signature(path):
     """Metadata identity for windowed reads, without hashing an entire stack."""
-    from globato.hooks.sinks.multi_stack import MULTISTACK_BANDS
+    from globato.elevation.fusion.schema import MULTISTACK_BANDS
 
     path = Path(path).resolve(strict=True)
     with rasterio.open(path) as src:

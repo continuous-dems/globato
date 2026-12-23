@@ -18,8 +18,10 @@ from pathlib import Path
 
 import rasterio
 
+from globato.elevation.fusion import FusionGrid
+
 from .io import read, write, sha, fingerprint
-from .stacking import rebuild
+from .stacking import WorkingState, rebuild
 
 logger = logging.getLogger(__name__)
 
@@ -137,21 +139,41 @@ class WorkingSurface:
                 )
             ):
                 raise RuntimeError("QC rejection mask changed during QC")
+
         state = str(work / "fusion.tif")
-        if previous:
-            # Start from the previous state; the rebuild writes only the blocks
-            # that change. Working states are uncompressed so those blocks are
-            # rewritten in place (a compressed block is appended instead, and
-            # the copies would grow every pass).
-            shutil.copyfile(previous["state"], state)
-        accumulator = self.stack.create_accumulator(
+
+        grid = FusionGrid.from_region(
             self.region,
-            output=str(work / "stack.tif"),
+            self.stack.res,
+            self.stack.res,
+            crs=self.stack.crs,
+        )
+
+        accumulator = WorkingState(
+            grid,
             state=state,
-            resume=bool(previous),
+            output=str(work / "stack.tif"),
+            strategy=self.stack.strategy,
+            weight_threshold=self.stack.weight_threshold,
+            previous_state=previous["state"] if previous else None,
             sparse_state=True,
             compress_state=False,
         )
+        # state = str(work / "fusion.tif")
+        # if previous:
+        #     # Start from the previous state; the rebuild writes only the blocks
+        #     # that change. Working states are uncompressed so those blocks are
+        #     # rewritten in place (a compressed block is appended instead, and
+        #     # the copies would grow every pass).
+        #     shutil.copyfile(previous["state"], state)
+        # accumulator = self.stack.create_accumulator(
+        #     self.region,
+        #     output=str(work / "stack.tif"),
+        #     state=state,
+        #     resume=bool(previous),
+        #     sparse_state=True,
+        #     compress_state=False,
+        # )
         try:
             details = rebuild(
                 accumulator,
@@ -182,6 +204,7 @@ class WorkingSurface:
             details["timings"]["finalizing_seconds"] = time.monotonic() - started
         finally:
             accumulator.close()
+
         details.update(self._interpolate(stack_path, work))
         return details
 

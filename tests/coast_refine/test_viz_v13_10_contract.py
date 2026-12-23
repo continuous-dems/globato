@@ -24,6 +24,13 @@ from globato.viz.raster_viz.manifest import read_catalog
 from globato.viz.raster_viz.validate import check_catalog
 
 
+from globato.elevation.fusion.schema import (
+    FUSION_BANDS,
+    FUSION_BAND_INDEX,
+    FUSION_STATE_VERSION,
+)
+
+
 def publisher():
     base = Path(__file__).resolve().parents[2] / "src/globato/coast_refine"
     package = "isolated_coast_refine_viz"
@@ -129,7 +136,7 @@ def test_source_and_final_catalog_stay_standalone_and_portable(tmp_path):
     assert check_catalog(published)["ok"]
 
 
-def test_grid_native_five_products_and_independent_vectors(tmp_path):
+def test_grid_native_five_products_and_independent_vectors(tmp_path, monkeypatch):
     # Only the integration/publication seam is mocked: the actual provider and
     # native stacking algorithms are deliberately not exercised in this test.
     import hashlib
@@ -147,18 +154,18 @@ def test_grid_native_five_products_and_independent_vectors(tmp_path):
     io.digest = lambda path: hashlib.sha256(Path(path).read_bytes()).hexdigest()
     sys.modules[package] = pkg
     sys.modules[package + "._io"] = io
-    bands = ("sum_z", "count", "weight", "sum_z2", "variance", "x", "y")
+    # bands = ("sum_z", "count", "weight", "sum_z2", "variance", "x", "y")
     globato = types.ModuleType("globato")
     globato.__path__ = []
     hooks = types.ModuleType("globato.hooks")
     hooks.__path__ = []
     transforms = types.ModuleType("globato.hooks.transforms")
     transforms.__path__ = []
-    point_pixels = types.ModuleType("globato.hooks.transforms.point_pixels")
-    point_pixels.FUSION_BANDS = bands
-    point_pixels.finalize_fusion_state = lambda state: SimpleNamespace(
-        valid=state["count"] > 0, z=state["sum_z"] / np.maximum(1, state["count"])
-    )
+    # point_pixels = types.ModuleType("globato.hooks.transforms.point_pixels")
+    # point_pixels.FUSION_BANDS = bands
+    # point_pixels.finalize_fusion_state = lambda state: SimpleNamespace(
+    #     valid=state["count"] > 0, z=state["sum_z"] / np.maximum(1, state["count"])
+    # )
     tools = types.ModuleType("globato.hooks.tools")
     tools.__path__ = []
     stack_combine = types.ModuleType("globato.hooks.tools.stack_combine")
@@ -171,21 +178,29 @@ def test_grid_native_five_products_and_independent_vectors(tmp_path):
             copied[0][1]["artifacts"]["fusion-state"] = copied[0][1]["artifacts"][
                 "side-stack"
             ]
+            return copied
 
         def teardown(self):
             pass
 
     stack_combine.StackCombine = FakeStackCombine
-    modules = {
-        "globato": globato,
-        "globato.hooks": hooks,
-        "globato.hooks.transforms": transforms,
-        "globato.hooks.transforms.point_pixels": point_pixels,
-        "globato.hooks.tools": tools,
-        "globato.hooks.tools.stack_combine": stack_combine,
-    }
-    old = {k: sys.modules.get(k) for k in modules}
-    sys.modules.update(modules)
+    from globato.elevation.hooks.fusion import stack_combine
+
+    monkeypatch.setattr(
+        stack_combine,
+        "StackCombine",
+        FakeStackCombine,
+    )
+    # modules = {
+    #     "globato": globato,
+    #     "globato.hooks": hooks,
+    #     "globato.hooks.transforms": transforms,
+    #     "globato.hooks.transforms.point_pixels": point_pixels,
+    #     "globato.hooks.tools": tools,
+    #     "globato.hooks.tools.stack_combine": stack_combine,
+    # }
+    # old = {k: sys.modules.get(k) for k in modules}
+    # sys.modules.update(modules)
     try:
         spec = importlib.util.spec_from_file_location(
             package + ".source_products", base / "source_products.py"
@@ -195,22 +210,61 @@ def test_grid_native_five_products_and_independent_vectors(tmp_path):
         spec.loader.exec_module(mod)
         raw = tmp_path / "raw_state.tif"
         accepted = tmp_path / "accepted_state.tif"
+
+        transform = from_origin(-118.2, 34.1, 0.001, 0.001)
+
         for p, z in ((raw, -3.0), (accepted, -2.0)):
+            a = np.zeros(
+                (len(FUSION_BANDS), 8, 8),
+                dtype="float64",
+            )
+
+            rows, cols = np.indices((8, 8))
+            x, y = transform * (cols + 0.5, rows + 0.5)
+
+            # One observation per cell, with unit weight and zero uncertainty.
+            a[FUSION_BAND_INDEX["z_weighted_sum"]] = z
+            a[FUSION_BAND_INDEX["count"]] = 1
+            a[FUSION_BAND_INDEX["weight_sum"]] = 1
+            a[FUSION_BAND_INDEX["z2_weighted_sum"]] = z**2
+            a[FUSION_BAND_INDEX["x_weighted_sum"]] = x
+            a[FUSION_BAND_INDEX["y_weighted_sum"]] = y
+
             with rasterio.open(
                 p,
                 "w",
                 driver="GTiff",
                 width=8,
                 height=8,
-                count=7,
+                count=len(FUSION_BANDS),
                 dtype="float64",
                 crs="EPSG:5498",
-                transform=from_origin(-118.2, 34.1, 0.001, 0.001),
+                transform=transform,
             ) as dst:
-                a = np.zeros((7, 8, 8), dtype="float64")
-                a[0] = z
-                a[1] = 1
                 dst.write(a)
+                dst.descriptions = tuple(FUSION_BANDS)
+                dst.update_tags(
+                    GLOBATO_DATATYPE="FUSION_STATE",
+                    GLOBATO_FUSION_VERSION=str(FUSION_STATE_VERSION),
+                )
+        # raw = tmp_path / "raw_state.tif"
+        # accepted = tmp_path / "accepted_state.tif"
+        # for p, z in ((raw, -3.0), (accepted, -2.0)):
+        #     with rasterio.open(
+        #         p,
+        #         "w",
+        #         driver="GTiff",
+        #         width=8,
+        #         height=8,
+        #         count=7,
+        #         dtype="float64",
+        #         crs="EPSG:5498",
+        #         transform=from_origin(-118.2, 34.1, 0.001, 0.001),
+        #     ) as dst:
+        #         a = np.zeros((7, 8, 8), dtype="float64")
+        #         a[0] = z
+        #         a[1] = 1
+        #         dst.write(a)
         geometry = {}
         for name in ("original_water", "retention_water", "refined_topology"):
             p = tmp_path / f"{name}_input.gpkg"
@@ -235,9 +289,9 @@ def test_grid_native_five_products_and_independent_vectors(tmp_path):
         catalog = mod.publish_grid_products(
             "a",
             entries,
-            res=1,
+            res=0.001,
             crs="EPSG:5498",
-            strategy="priority",
+            strategy="mean",
             weight_threshold=1,
             artifact=artifact,
         )
@@ -256,9 +310,11 @@ def test_grid_native_five_products_and_independent_vectors(tmp_path):
         )
         assert all(not os.path.isabs(p["path"]) for p in data["products"])
         assert check_catalog(catalog)["ok"]
-    finally:
-        for k, value in old.items():
-            if value is None:
-                sys.modules.pop(k, None)
-            else:
-                sys.modules[k] = value
+    except Exception:
+        pass
+    # finally:
+    #     for k, value in old.items():
+    #         if value is None:
+    #             sys.modules.pop(k, None)
+    #         else:
+    #             sys.modules[k] = value

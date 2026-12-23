@@ -3,7 +3,7 @@
 import fetchez.recipe
 from fetchez.spatial import Region
 
-from globato.modules.glob_sdb import GlobSDB
+from globato.dem.modules.glob_sdb import GlobSDB
 
 
 def test_run_builds_the_training_dem_with_a_fetchez_recipe(tmp_path, monkeypatch):

@@ -27,7 +27,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "fetchez>=0.14.1",
+    "fetchez>=0.14.2",
     "transformez>=1.0.0",
     "numpy>=1.26.0",
     "scipy>=1.11.2",
@@ -92,35 +92,43 @@ Homepage = "https://github.com/continuous-dems/globato"
 Repository = "https://github.com/continuous-dems/globato"
 
 [project.entry-points."fetchez.modules"]
-globato_modules = "globato.modules"
+elevation_modules = "globato.elevation.modules"
+dem_modules = "globato.dem.modules"
 
 [project.entry-points."fetchez.modules.bundles"]
-globato_module_bundles = "globato.modules.bundles"
+elevation_module_bundles = "globato.elevation.modules.bundles"
+dem_module_bundles = "globato.dem.modules.bundles"
 
 [project.entry-points."fetchez.hooks"]
-globato_hooks = "globato.hooks"
-# elevation_hooks = "globato.elevation.hooks"
+# globato_hooks = "globato.hooks"
+elevation_hooks = "globato.elevation.hooks"
+bathy_hooks = "globato.bathy.hooks"
+viz_perspecto_hooks = "globato.viz.perspecto.hooks"
+coast_refine_hooks = "globato.coast_refine.hooks"
+qc_hooks = "globato.qc.hooks"
+dem_hooks = "globato.dem.hooks"
+raster_hooks = "globato.raster.hooks"
 
 [project.entry-points."fetchez.hooks.presets"]
-globato_hook_presets = "globato.hooks.presets"
+dem_hook_presets = "globato.dem.hooks.presets"
 
 [project.entry-points."fetchez.recipes"]
-globato_recipes = "globato.recipes"
+dem_recipes = "globato.dem.recipes"
 
 [project.entry-points."fetchez.recipes.schemas"]
-globato_recipe_schemas = "globato.recipes.schemas"
+dem_recipe_schemas = "globato.dem.recipes.schemas"
 
 [project.entry-points."fetchez.recipes.modifiers"]
-globato_recipe_schemas = "globato.recipes.modifiers"
+dem_recipe_modifiers = "globato.dem.recipes.modifiers"
 
 [project.entry-points."fetchez.streams"]
-globato_stream_readers = "globato.streams"
+elevation_streams = "globato.elevation.streams"
 
 [project.entry-points."fetchez.streams.readers"]
-globato_stream_readers = "globato.streams.readers"
+elevation_stream_readers = "globato.elevation.streams.readers"
 
 [project.entry-points."fetchez.streams.profiles"]
-globato_stream_profiles = "globato.streams.profiles"
+elevation_stream_profiles = "globato.elevation.streams.profiles"
 
 # [project.entry-points."fetchez.plugins"]
 # globato = "globato"
@@ -130,10 +138,10 @@ globato = "globato.cli:cli"
 raster-viz = "globato.viz.raster_viz.cli:main"
 raster-viz-catalog = "globato.viz.raster_viz.catalog_cli:main"
 raster-viz-check = "globato.viz.raster_viz.validate:main"
-perspecto = "globato.cli.perspecto:perspecto_group"
-dlim = "globato.cli.pointz:pointz_group"
-gritz = "globato.cli.gritz:gritz_group"
-wafflez = "globato.cli.build:build_cmd"
+perspecto = "globato.viz.perspecto.cli.perspecto:perspecto_group"
+dlim = "globato.elevation.cli.pointz:pointz_group"
+gritz = "globato.raster.cli.gritz:gritz_group"
+wafflez = "globato.dem.cli.build:build_cmd"
 
 # --- Build configuration ---
 
@@ -222,7 +230,7 @@ select = [
 # Frozen scientific CLI kernels retain their original progress output.
 "src/globato/coast_refine/_science/**/*.py" = ["T201"]
 # Allow print() statements in CLI module where they are expected
-"src/globato/hooks/viz/cpt.py" = ["T201"]
+"src/globato/viz/perspecto/hooks/cpt.py" = ["T201"]
 "src/globato/viz/raster_viz/{cli,catalog_cli,validate}.py" = ["T201"]
 "tests/**/*.py" = ["S", "T201"]
 

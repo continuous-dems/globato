@@ -213,19 +213,39 @@ class Point2PixelStream(FetchHook):
         self.x_inc = x_inc
         self.y_inc = y_inc
 
-    def _stream_wrapper(self, input_stream, entry=None, region=None):
+    def _stream_wrapper(
+        self,
+        input_stream,
+        entry=None,
+        region=None,
+        *,
+        grid=None,
+    ):
         count = 0
         entry = entry or {}
 
-        if region is None:
-            raise ValueError("points2pixels requires a target Region")
+        if grid is None:
+            if region is None:
+                raise ValueError("points2pixels requires a target Region or FusionGrid")
 
-        grid = FusionGrid.from_region(region, self.x_inc, self.y_inc)
-        # The points must already be expressed in the grid reference. Never
-        # silently label a grid with a different entry CRS.
+            grid = FusionGrid.from_region(
+                region,
+                self.x_inc,
+                self.y_inc,
+            )
+
         entry_crs = entry.get("src_srs")
+
+        entry_crs = entry.get("src_srs")
+
         if entry_crs and CRS.from_user_input(entry_crs) != grid.crs:
-            raise ValueError("Point stream CRS differs from the fusion Region CRS")
+            raise ValueError(
+                "Point stream CRS differs from the fusion grid CRS; "
+                "add stream_reproject before accumulation"
+                f"\nStream CRS: {entry_crs}"
+                f"\nGrid CRS: {grid.crs}"
+            )
+
         reducer = FusionPointPixels(grid)
         profile = grid.to_profile()
         # Stream metadata is carried in the profile by the existing protocol.

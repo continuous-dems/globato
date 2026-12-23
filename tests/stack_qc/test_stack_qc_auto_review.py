@@ -191,8 +191,8 @@ def test_finalize_runs_after_collection_and_receives_its_output():
 
 
 def test_final_stage_is_metadata_of_registered_review_hook():
-    from globato.hooks.filters.stack_qc_review import StackQCReview
-    from globato.hooks.filters.stack_qc import StackQC
+    from globato.qc.hooks.stack_qc_review import StackQCReview
+    from globato.qc.hooks.stack_qc import StackQC
 
     assert StackQCReview.meta_stage == "finalize"
     assert StackQCReview().stage == "finalize"

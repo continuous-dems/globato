@@ -5,7 +5,7 @@ import pytest
 import shapely
 from fetchez.spatial import Region
 
-from globato.hooks.filters.claim_grid import ClaimGridFilter
+from globato.elevation.hooks.filters.claim_grid import ClaimGridFilter
 
 
 def _hook(res=1):
@@ -86,7 +86,7 @@ def test_output_resolution_is_required_for_claimed_stream():
 
 def test_output_cell_exclusion_prevents_multistack_mixing(tmp_path, monkeypatch):
     from fetchez.spatial import Region
-    from globato.hooks.sinks.multi_stack import MultiStackAccumulator
+    from globato.elevation.hooks.fusion.multi_stack import MultiStackAccumulator
     import inspect
     import rasterio
 

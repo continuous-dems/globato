@@ -4,7 +4,7 @@ import numpy as np
 import rasterio
 from rasterio.transform import from_origin
 from fetchez.spatial import Region
-from globato.streams.readers.rio import RasterioReader, _window_index
+from globato.elevation.streams.readers.rio import RasterioReader, _window_index
 
 
 def test_pixel_boundary_roundoff_does_not_change_real_fractional_crop():

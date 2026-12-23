@@ -44,7 +44,7 @@ def test_perspecto_review_uses_same_color_range_and_preserves_geo_tags(
                     output.write(np.full((4, src.height, src.width), 127, "uint8"))
             return True
 
-    module = types.ModuleType("globato.hooks.viz.geohillshade")
+    module = types.ModuleType("globato.viz.perspecto.hooks.geohillshade")
     module.GeoHillshade = FakePerspecto
     monkeypatch.setitem(sys.modules, module.__name__, module)
     source = sample(tmp_path / "input.tif")
@@ -71,7 +71,7 @@ def test_perspecto_failure_leaves_no_new_partial_output(tmp_path, monkeypatch):
         def _process_file_fallback(self, *args):
             raise RuntimeError("simulated failure")
 
-    module = types.ModuleType("globato.hooks.viz.geohillshade")
+    module = types.ModuleType("globato.viz.perspecto.hooks.geohillshade")
     module.GeoHillshade = Failure
     monkeypatch.setitem(sys.modules, module.__name__, module)
     source = sample(tmp_path / "input.tif")

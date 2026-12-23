@@ -2,7 +2,7 @@
 
 import pytest
 
-from globato.hooks.metadata.fusion_provenance import FusionProvenance
+from globato.elevation.hooks.provenance.fusion_provenance import FusionProvenance
 
 
 class Module:

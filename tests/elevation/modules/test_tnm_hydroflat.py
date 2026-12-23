@@ -4,7 +4,7 @@ import rasterio
 from rasterio.transform import from_origin
 from shapely.geometry import box
 
-from globato.hooks.rasters.tnm_hydroflat import TNMHydroflat
+from globato.raster.hooks.tnm_hydroflat import TNMHydroflat
 
 NDV = -9999.0
 

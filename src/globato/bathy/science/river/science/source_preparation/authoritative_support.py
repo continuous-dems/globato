@@ -15,7 +15,12 @@ from globato.bathy.science.shared.coastal_domain import read_water_domain
 from globato.bathy.science.shared.files import ensure_dir
 from globato.bathy.science.shared.raster.nodata import validity_preserving_source
 
-from globato.hooks.sinks.multi_stack import MULTISTACK_BANDS, MULTISTACK_BAND_MAP
+from globato.elevation.fusion.schema import (
+    FUSION_BANDS,
+    FUSION_STATE_DATATYPE,
+    MULTISTACK_BANDS,
+    MULTISTACK_BAND_MAP,
+)
 
 WORKFLOW_NODATA = -9999.0
 
@@ -190,7 +195,19 @@ def materialize_prepared_authoritative_measurements(
         for key in ("blockxsize", "blockysize", "BLOCKXSIZE", "BLOCKYSIZE"):
             profile.pop(key, None)
 
+        # Safeguard the incoming multi-stack to make sure it's not
+        # still in it's fusion state.
+        if (
+            src_ds.descriptions == FUSION_BANDS
+            or src_ds.tags().get("GLOBATO_DATATYPE") == FUSION_STATE_DATATYPE
+        ):
+            raise ValueError(
+                "River authoritative measurements require finalized "
+                "elevation values, not an accumulated FusionState"
+            )
+
         native_stack = is_finalized_multistack(src_ds)
+        _elevation_band = MULTISTACK_BAND_MAP["z"] if native_stack else 1
         # The vertical datum was verified at the input boundary. Align XY only.
         src_crs = (
             CRS.from_wkt(src_ds.crs.to_wkt()).to_2d() if native_stack else src_ds.crs

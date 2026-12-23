@@ -24,9 +24,12 @@ from filelock import FileLock
 
 from fetchez.entry import set_contribution_id
 from fetchez.hooks import FetchHook
-from fetchez.spatial import parse_increments
+from fetchez.spatial import Region, parse_increments
 from fetchez.utils import str2bool
-from globato.hooks.sinks.multi_stack import MultiStackAccumulator
+from globato import __version__
+from globato.elevation.artifacts import require_writable_output
+from globato.elevation.fusion import FusionAccumulator, FusionGrid, FusionStore
+from globato.elevation.fusion.recovery import require_completed_state
 
 from ._io import digest, identity, json_write, serializable, vector_files
 from .artifact import MODES, MaskArtifact
@@ -217,7 +220,7 @@ class CoastRefine(FetchHook):
             )
         super().__init__(**kwargs)
         if not str2bool(grid_native):
-            from globato.streams.readers import gtpc
+            from globato.elevation.streams.readers import gtpc
 
             if not hasattr(gtpc, "iter_gtpc_chunks"):
                 raise ValueError(
@@ -571,8 +574,8 @@ class CoastRefineCapture(FetchHook):
         self, module, entry, upstream, root, cache, timing, *, request=None
     ):
         from .capture import inventory, read_capture
-        from globato.hooks.sinks.gtpc_writer import WriteGTPC
-        from globato.streams.readers.gtpc import iter_gtpc_chunks
+        from globato.elevation.hooks.writers.gtpc_writer import WriteGTPC
+        from globato.elevation.streams.readers.gtpc import iter_gtpc_chunks
 
         started = perf_counter()
         request = request if request is not None else entry["coast_refine_request"]
@@ -699,7 +702,7 @@ def retained_points(path, masked_source, stream_srs):
     Inverse horizontal mapping locates the original pixel; a center check stops
     incompatible streams rather than accepting a resampled/relocated surface.
     """
-    from globato.streams.readers.gtpc import iter_gtpc_chunks
+    from globato.elevation.streams.readers.gtpc import iter_gtpc_chunks
 
     with rasterio.open(masked_source) as native:
         transform = Transformer.from_crs(
@@ -751,17 +754,39 @@ def retained_points(path, masked_source, stream_srs):
             yield chunk[keep]
 
 
-def accumulator(path, region, res, crs, *, strategy="mean", weights="1"):
-    return MultiStackAccumulator(
-        region,
-        res,
-        res,
-        str(path.with_suffix(".tif")),
-        state_fn=str(path),
-        resume=False,
-        crs=crs,
+def accumulator(
+    path, region, res, crs, *, strategy="mean", weights="1", checkpoint=False
+):
+    """Create a native fusion accumulator on the existing evidence lattice.
+
+    Region bounds define the horizontal grid; ``crs`` describes the already
+    transformed observations, including their vertical reference. Preserve
+    the legacy grid-node registration without reprojecting those bounds.
+    """
+    require_writable_output(path)
+    region = Region.from_list(region)
+    increment = abs(float(res))
+    width, height, gt = region.geo_transform(
+        x_inc=increment, y_inc=increment, node="grid"
+    )
+    # GDAL may add an EPSG authority to a compound CRS when persisting it.
+    # Normalize equivalent registered CRS definitions before checkpointing.
+    crs = rasterio.crs.CRS.from_user_input(crs)
+    authority = crs.to_authority()
+    if authority is not None:
+        registered = rasterio.crs.CRS.from_authority(*authority)
+        if registered == crs:
+            crs = registered
+    grid = FusionGrid(width, height, rasterio.Affine.from_gdal(*gt), crs)
+    return FusionAccumulator(
+        grid,
+        path,
         strategy=strategy,
         weight_threshold=weights,
+        overwrite=True,
+        sparse=False,
+        checkpoint=checkpoint,
+        tags={"GLOBATO_VERSION": __version__},
     )
 
 
@@ -855,25 +880,10 @@ class CoastRefineFinalize(FetchHook):
     @staticmethod
     def _feed_source_grid(acc, source_path):
         """Reduce source-specific FusionState with Globato's own stacking rules."""
-        with rasterio.open(source_path) as src:
-            if (
-                src.crs != acc.dataset.crs
-                or src.transform != acc.dataset.transform
-                or (src.height, src.width) != (acc.dataset.height, acc.dataset.width)
-            ):
-                raise ValueError(
-                    "Source grid and authority reducer must share exact alignment"
-                )
-            for _, window in src.block_windows(1):
-                acc.update_raster_state(
-                    (
-                        window,
-                        window,
-                        src.read(window=window),
-                        None,
-                        src.window_transform(window),
-                    )
-                )
+        require_completed_state(source_path)
+        with FusionStore.open(source_path, grid=acc.grid) as src:
+            for window in src.windows():
+                acc.update_state(src.read(window), window)
 
     def _publish_unmasked(self, module, entry, artifact):
         source = self._source_grid(entry)
@@ -1132,17 +1142,20 @@ class CoastRefineFinalize(FetchHook):
                             seen_original_states.add(source_state)
                             self._feed_source_grid(reducer, source_state)
                         else:
-                            from globato.streams.readers.gtpc import iter_gtpc_chunks
+                            from globato.elevation.streams.readers.gtpc import (
+                                iter_gtpc_chunks,
+                            )
 
                             for chunk in iter_gtpc_chunks(
                                 entry["coast_refine_request"]["points"]
                             ):
                                 reducer.update(chunk)
-                    reducer.finalize()
+                    finalized = work / "evidence.tif"
+                    reducer.finalize(finalized, overwrite=True)
                 finally:
                     reducer.close()
                 original = work / "unmasked.tif"
-                copy_band_one(reducer.output_fn, original)
+                copy_band_one(finalized, original)
                 _require_valid_evidence(original)
                 evidence, _ = pad_evidence_for_native_tiers(original, self.resolutions)
                 module = selected[0][0]
@@ -1230,7 +1243,7 @@ class CoastRefineFinalize(FetchHook):
         per-entry original state is made with Globato's existing accumulator,
         not a new gridding kernel or fake point reconstruction.
         """
-        from globato.streams.readers.gtpc import iter_gtpc_chunks
+        from globato.elevation.streams.readers.gtpc import iter_gtpc_chunks
         from .grid_native_fusion import (
             mask_fusion_state,
             compare_fusion_states,
@@ -1276,15 +1289,17 @@ class CoastRefineFinalize(FetchHook):
             self.crs,
             strategy=self.strategy,
             weights=self.weight_threshold,
+            checkpoint=True,
         )
         try:
             for chunk in iter_gtpc_chunks(request["points"]):
                 reducer.update(chunk)
-            reducer.dataset.update_tags(
+            reducer.store.update_tags(
                 COAST_MASK_GRID_ROLE="source_unfilled",
                 COAST_MASK_SOURCE_ID=source_label,
                 COAST_MASK_GROUP=group,
             )
+            reducer.seal_checkpoint(resumable=False)
         finally:
             reducer.close()
         receipt = mask_fusion_state(
@@ -1636,19 +1651,20 @@ class CoastRefineFinalize(FetchHook):
                     self.crs,
                     strategy=self.strategy,
                     weights=self.weight_threshold,
+                    checkpoint=True,
                 )
                 try:
                     for chunk in retained_points(
                         request["points"], receipt["masked"], request["stream_srs"]
                     ):
                         reducer.update(chunk)
-                    reducer.dataset.update_tags(
-                        GLOBATO_QC_HASH=receipt["processing_id"]
-                    )
+                    reducer.store.update_tags(GLOBATO_QC_HASH=receipt["processing_id"])
+                    reducer.seal_checkpoint(resumable=False)
                 finally:
                     reducer.close()
                 # Do not expose an interrupted or unpersisted retained state to
-                # stack_combine. This checks only metadata, not all raster cells.
+                # stack_combine. Verify the completion receipt before binding.
+                require_completed_state(state)
                 with rasterio.open(state) as completed:
                     if (
                         completed.tags().get("GLOBATO_QC_HASH")
