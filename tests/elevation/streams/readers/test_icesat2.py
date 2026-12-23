@@ -4,6 +4,7 @@ import logging
 
 import json
 import re
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -79,6 +80,80 @@ def test_atl24_may_come_from_another_release(tmp_path, offline):
     reader = _reader(tmp_path, "ATL24_20241107234251_08052501_006_01_002_01.h5")
 
     assert reader.fetch_atlxx(reader.fn, "ATL24") is not None
+
+
+class _Nasa(_NoResults):
+    """A NASA that holds the granules named in `holdings`."""
+
+    holdings = ()
+    fails = False
+
+    def run(self):
+        if type(self).fails:
+            raise ConnectionError("NASA is down")
+        _, name_filter = type(self).searched[-1]
+        self.results = [
+            {"dst_fn": str(self.outdir / name)}
+            for name in type(self).holdings
+            if name_filter in name
+        ]
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.outdir = Path(kwargs["outdir"])
+
+    def fetch_entry(self, entry, check_size=True):
+        h5py.File(entry["dst_fn"], "w").close()
+        return 0
+
+
+@pytest.fixture
+def nasa(monkeypatch):
+    _Nasa.searched = []
+    monkeypatch.setattr(_Nasa, "holdings", ())
+    monkeypatch.setattr(_Nasa, "fails", False)
+    monkeypatch.setattr(earthdata, "IceSat2", _Nasa)
+    return _Nasa
+
+
+ATL24_V2 = "ATL24_20241107234251_08052501_006_01_002_01.h5"
+ATL24_V3 = "ATL24_20241107234251_08052501_007_01_003_01.h5"
+
+
+def test_cached_atl24_of_another_release_does_not_hide_a_matching_one(tmp_path, nasa):
+    nasa.holdings = (ATL24_V2, ATL24_V3)
+    reader = _reader(tmp_path, ATL24_V2)
+
+    assert reader.fetch_atlxx(reader.fn, "ATL24") == str(tmp_path / ATL24_V3)
+
+
+def test_cached_atl24_of_the_same_release_needs_no_search(tmp_path, nasa):
+    reader = _reader(tmp_path, ATL24_V2, ATL24_V3)
+
+    assert reader.fetch_atlxx(reader.fn, "ATL24") == str(tmp_path / ATL24_V3)
+    assert nasa.searched == []
+
+
+def test_atl24_of_another_release_is_fetched_when_none_matches(tmp_path, nasa):
+    nasa.holdings = (ATL24_V2,)
+    reader = _reader(tmp_path)
+
+    assert reader.fetch_atlxx(reader.fn, "ATL24") == str(tmp_path / ATL24_V2)
+
+
+def test_failed_atl24_search_is_not_taken_for_no_matching_release(tmp_path, nasa):
+    nasa.fails = True
+    reader = _reader(tmp_path, ATL24_V2)
+
+    with pytest.raises(icesat2.AuxiliaryDataError):
+        reader.fetch_atlxx(reader.fn, "ATL24")
+
+
+def test_failed_atl24_search_uses_the_cached_copy_when_not_strict(tmp_path, nasa):
+    nasa.fails = True
+    reader = _reader(tmp_path, ATL24_V2, strict_aux=False)
+
+    assert reader.fetch_atlxx(reader.fn, "ATL24") == str(tmp_path / ATL24_V2)
 
 
 def test_atl08_must_match_the_atl03_release(tmp_path, offline):
