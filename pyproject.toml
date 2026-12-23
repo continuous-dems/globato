@@ -139,9 +139,9 @@ raster-viz = "globato.viz.raster_viz.cli:main"
 raster-viz-catalog = "globato.viz.raster_viz.catalog_cli:main"
 raster-viz-check = "globato.viz.raster_viz.validate:main"
 perspecto = "globato.viz.perspecto.cli.perspecto:perspecto_group"
-dlim = "globato.cli.pointz:pointz_group"
-gritz = "globato.cli.gritz:gritz_group"
-wafflez = "globato.cli.build:build_cmd"
+dlim = "globato.elevation.cli.pointz:pointz_group"
+gritz = "globato.raster.cli.gritz:gritz_group"
+wafflez = "globato.dem.cli.build:build_cmd"
 
 # --- Build configuration ---
 
