@@ -15,16 +15,19 @@ import click
 import logging
 
 # Globato CLI
-from .build import build_cmd
-from .sources import sources_group
-from .pointz import dump
-from .perspecto import perspecto_hillshade
-from .recipes import recipes_group
-from .process import process_cmd
-from .sidestack import sidestack_group
-from .river_source import river_source_cmd
+from globato.dem.cli.build import build_cmd
+from globato.dem.cli.recipes import recipes_group
+from globato.dem.cli.process import process_cmd
+
+from globato.viz.perspecto.cli.perspecto import perspecto_hillshade
+
+from globato.bathy.cli.river_source import river_source_cmd
+
 from globato.elevation.cli.fusion import fusion_group
 from globato.elevation.cli.provenance import provenance_group
+from globato.elevation.cli.sidestack import sidestack_group
+from globato.elevation.cli.pointz import dump
+from globato.elevation.cli.sources import sources_group
 
 from fetchez.cli.run import run_recipe
 from fetchez.logging import configure_logging

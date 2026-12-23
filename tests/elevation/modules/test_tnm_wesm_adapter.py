@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 import shapely
 
-from globato.hooks.filters import tnm_wesm
+from globato.dem.hooks import tnm_wesm
 
 
 def _entry(project="CA_Orange_County_2016", bounds=(0, 1, 0, 1)):

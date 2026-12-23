@@ -14,9 +14,9 @@ from types import SimpleNamespace
 from filelock import FileLock
 from fetchez.entry import set_contribution_id
 from fetchez.utils import atomic_output
-from globato.hooks.filters.point_raster_mask import PointRasterMask
-from globato.hooks.sinks.side_stack import SideStackGenerate
-from globato.streams.readers import gtpc
+from globato.elevation.hooks.filters.point_raster_mask import PointRasterMask
+from globato.elevation.hooks.fusion.side_stack import SideStackGenerate
+from globato.elevation.streams.readers import gtpc
 
 from ._io import digest, identity, json_write
 from .artifact import _covers_without_roundoff

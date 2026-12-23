@@ -5,7 +5,7 @@ import copy
 import pytest
 from fetchez.registry import PresetRegistry
 
-from globato.recipes.schemas.globato_dem import GlobatoDEMSchema
+from globato.dem.recipes.schemas.globato_dem import GlobatoDEMSchema
 
 PRESETS = [
     "mrs-globato",

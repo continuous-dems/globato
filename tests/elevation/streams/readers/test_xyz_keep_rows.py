@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from fetchez.registry import ProfileRegistry, ReaderRegistry
 
-from globato.streams.readers.xyz import XYZReader
+from globato.elevation.streams.readers.xyz import XYZReader
 
 NOS_ROWS = """survey_id,lat,long,depth,quality_code,active
 H00001,33.0,-119.0,10.0,1,1

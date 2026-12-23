@@ -15,6 +15,9 @@ import rasterio
 from rasterio import Affine
 from rasterio.crs import CRS
 from rasterio.transform import array_bounds
+from pyproj import CRS as PyprojCRS
+
+from fetchez.spatial import Region, parse_increment
 
 from .schema import FUSION_STATE_BANDS, FUSION_DTYPE, FUSION_NODATA
 
@@ -45,27 +48,41 @@ class FusionGrid:
             object.__setattr__(self, "crs", CRS.from_user_input(self.crs))
 
     @classmethod
-    def from_region(cls, region, x_inc, y_inc=None):
-        from fetchez.spatial import Region, parse_increment
+    def from_region(cls, region, x_inc, y_inc=None, *, crs=None):
 
         if not isinstance(region, Region):
             raise TypeError("Expected a Region with its own spatial reference")
 
-        crs = region.srs
-        crs = CRS.from_user_input(crs) if crs else None
         if not region.valid_p():
             raise ValueError("Region is invalid")
 
-        if crs is None:
+        region_crs = CRS.from_user_input(region.srs) if region.srs else None
+
+        grid_crs = CRS.from_user_input(crs) if crs is not None else region_crs
+
+        # The Region describes horizontal coordinates. The FusionGrid
+        # may additionally describe the vertical elevation reference.
+        if region_crs is not None and grid_crs is not None:
+            region_horizontal = PyprojCRS.from_user_input(region_crs.to_wkt()).to_2d()
+
+            grid_horizontal = PyprojCRS.from_user_input(grid_crs.to_wkt()).to_2d()
+
+            if not region_horizontal.equals(grid_horizontal):
+                raise ValueError(
+                    "Region horizontal CRS differs from the fusion grid CRS; "
+                    "transform the Region before constructing the grid"
+                )
+
+        if grid_crs is None:
             # Without a reference, increments must already be in coordinate units.
             x = float(x_inc)
             y = x if y_inc is None else float(y_inc)
         else:
-            x = parse_increment(x_inc, crs=crs.to_wkt(), axis="x")
+            x = parse_increment(x_inc, crs=grid_crs.to_wkt(), axis="x")
             y = (
                 x
                 if y_inc is None
-                else parse_increment(y_inc, crs=crs.to_wkt(), axis="y")
+                else parse_increment(y_inc, crs=grid_crs.to_wkt(), axis="y")
             )
 
         if x is None or y is None:
@@ -74,8 +91,51 @@ class FusionGrid:
         if not all(isfinite(v) and v > 0 for v in (x, y)):
             raise ValueError("Increments must be finite and positive")
 
-        width, height, gt = region.geo_transform(x_inc=x, y_inc=y, node="grid")
-        return cls(width, height, Affine.from_gdal(*gt), crs)
+        width, height, gt = region.geo_transform(
+            x_inc=x,
+            y_inc=y,
+            node="grid",
+        )
+
+        return cls(
+            width,
+            height,
+            Affine.from_gdal(*gt),
+            grid_crs,
+        )
+
+    # @classmethod
+    # def from_region(cls, region, x_inc, y_inc=None):
+    #     from fetchez.spatial import Region, parse_increment
+
+    #     if not isinstance(region, Region):
+    #         raise TypeError("Expected a Region with its own spatial reference")
+
+    #     crs = region.srs
+    #     crs = CRS.from_user_input(crs) if crs else None
+    #     if not region.valid_p():
+    #         raise ValueError("Region is invalid")
+
+    #     if crs is None:
+    #         # Without a reference, increments must already be in coordinate units.
+    #         x = float(x_inc)
+    #         y = x if y_inc is None else float(y_inc)
+    #     else:
+    #         x = parse_increment(x_inc, crs=crs.to_wkt(), axis="x")
+    #         y = (
+    #             x
+    #             if y_inc is None
+    #             else parse_increment(y_inc, crs=crs.to_wkt(), axis="y")
+    #         )
+
+    #     if x is None or y is None:
+    #         raise ValueError("Invalid grid increment")
+
+    #     if not all(isfinite(v) and v > 0 for v in (x, y)):
+    #         raise ValueError("Increments must be finite and positive")
+
+    #     width, height, gt = region.geo_transform(x_inc=x, y_inc=y, node="grid")
+    #     return cls(width, height, Affine.from_gdal(*gt), crs)
 
     @classmethod
     def from_dataset(cls, dataset):
@@ -92,6 +152,16 @@ class FusionGrid:
             profile["height"],
             profile["transform"],
             profile.get("crs"),
+        )
+
+    @classmethod
+    def from_dict(cls, data):
+        """Restore a FusionGrid from its serialized representation."""
+        return cls(
+            width=data["width"],
+            height=data["height"],
+            transform=Affine(*data["transform"]),
+            crs=data.get("crs"),
         )
 
     @property

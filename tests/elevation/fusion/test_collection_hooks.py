@@ -9,9 +9,9 @@ import rasterio
 pytest.importorskip("fetchez.hooks")
 from fetchez.spatial import Region
 from globato.elevation import fusion
-from globato.hooks.fusion.consistency import FusionConsistency
-from globato.hooks.tools.stack_combine import StackCombine
-from globato.hooks.rasters.ms_quality import (
+from globato.elevation.hooks.fusion.consistency import FusionConsistency
+from globato.elevation.hooks.fusion.stack_combine import StackCombine
+from globato.elevation.hooks.fusion.ms_quality import (
     MultiStackConsistencyWeight,
     MultiStackSupportWeight,
 )

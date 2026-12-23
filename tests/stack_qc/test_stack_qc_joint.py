@@ -8,9 +8,9 @@ import rasterio
 from fetchez.core import run_fetchez
 from fetchez.spatial import Region
 
-from globato.hooks.filters.stack_qc import StackQC, StackQCGrid
-from globato.hooks.sinks.side_stack import SideStackGenerate
-from globato.hooks.tools.stack_combine import StackCombine
+from globato.qc.hooks.stack_qc import StackQC, StackQCGrid
+from globato.elevation.hooks.fusion.side_stack import SideStackGenerate
+from globato.elevation.hooks.fusion.stack_combine import StackCombine
 from globato.qc.stack import io, source_windows
 from globato.qc.stack.context import WorkingSurface
 from test_stack_qc_hook import FixtureMB
@@ -237,7 +237,7 @@ def test_warm_joint_run_reuses_filter_and_order_is_independent(tmp_path, monkeyp
 
 
 def test_recipe_style_selectors_distinguish_two_invocations(tmp_path):
-    from globato.hooks.filters.stack_qc import _selected
+    from globato.qc.hooks.stack_qc import _selected
 
     a = JointFixture(str(tmp_path / "a.xyz"), "reference", "one")
     b = JointFixture(str(tmp_path / "b.xyz"), "reference", "two")
@@ -331,7 +331,7 @@ def test_reference_only_coverage_survives_when_targets_have_no_entries(
 
 
 def test_numeric_weight_selector_matches_normalized_module_weight(tmp_path):
-    from globato.hooks.filters.stack_qc import _selected
+    from globato.qc.hooks.stack_qc import _selected
 
     mod = JointFixture(str(tmp_path / "a.xyz"), "reference", "one", weight=100)
     assert _selected(mod, [dict(module="reference", args=dict(weight=100))])

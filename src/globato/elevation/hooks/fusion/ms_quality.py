@@ -25,7 +25,7 @@ import logging
 
 import numpy as np
 
-from globato.hooks.rasters.base import RasterStreamHook
+from globato.raster.hooks.base import RasterStreamHook
 from globato.elevation.fusion.quality import (
     support_factor,
     consistency_factor,

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 import shapely
 
-from globato.hooks.filters.tnm_policy import (
+from globato.dem.hooks.tnm_policy import (
     TNMPolicy,
     TNM_CANONICAL_ORDER,
     TNM_PRODUCT_POLICY,

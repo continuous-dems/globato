@@ -103,7 +103,9 @@ class CoastMaskRefine(CoastRefineFinalize):
         super().__init__(grid_native=True, defer_barrier=True, **kwargs)
 
     def run(self, entries):
-        from globato.hooks.sinks.side_stack import unique_source_contributions
+        from globato.elevation.hooks.fusion.side_stack import (
+            unique_source_contributions,
+        )
 
         entries = unique_source_contributions(entries)
         registered = []

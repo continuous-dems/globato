@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from globato.hooks.sinks.raster_writer import RasterWrite
+from globato.elevation.hooks.writers.raster_writer import RasterWrite
 
 
 @pytest.mark.parametrize("inline", [False, True])

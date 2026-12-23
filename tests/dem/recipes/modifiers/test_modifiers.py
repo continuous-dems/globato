@@ -5,8 +5,8 @@ from pathlib import Path
 import yaml
 
 import globato
-from globato.recipes.modifiers.buffer_and_cut import RegionBufferModifier
-from globato.recipes.modifiers.ensure_spatial_claim import EnsureSpatialClaim
+from globato.dem.recipes.modifiers.buffer_and_cut import RegionBufferModifier
+from globato.dem.recipes.modifiers.ensure_spatial_claim import EnsureSpatialClaim
 
 from unittest.mock import patch
 
@@ -144,7 +144,7 @@ def test_buffer_and_cut_is_not_applied_without_a_dem_producing_hook():
         # caplog.clear()
 
         with patch(
-            "globato.recipes.modifiers.buffer_and_cut.logger.warning"
+            "globato.dem.recipes.modifiers.buffer_and_cut.logger.warning"
         ) as warning:
             assert RegionBufferModifier(pct=20).apply(config) == expected
 
@@ -193,7 +193,11 @@ def test_buffer_and_cut_goes_at_the_end_of_the_stack_and_blend_preset():
     """ms_blend works on a stream that raster_write still has to save, so the cut and
     crop must come after the closing focus_sink, not straight after ms_blend."""
     preset_fn = (
-        Path(globato.__file__).parent / "hooks" / "presets" / "stack_and_blend.yaml"
+        Path(globato.__file__).parent
+        / "dem"
+        / "hooks"
+        / "presets"
+        / "stack_and_blend.yaml"
     )
     hooks = [h["name"] for h in yaml.safe_load(preset_fn.read_text())["hooks"]]
 
@@ -225,7 +229,9 @@ def test_buffer_and_cut_ignores_a_dem_consumer_that_comes_before_the_dem():
 
 def test_buffer_and_cut_position_in_mr_globato_is_unchanged():
     """format_cog is the first hook in the preset that uses the DEM."""
-    preset_fn = Path(globato.__file__).parent / "hooks" / "presets" / "mr_globato.yaml"
+    preset_fn = (
+        Path(globato.__file__).parent / "dem" / "hooks" / "presets" / "mr_globato.yaml"
+    )
     hooks = yaml.safe_load(preset_fn.read_text())["hooks"]
 
     names = _names_after_apply([h["name"] for h in hooks])
@@ -265,7 +271,7 @@ def test_buffer_and_cut_without_a_region_leaves_the_config_alone():
         expected = dict(config)
 
         with patch(
-            "globato.recipes.modifiers.buffer_and_cut.logger.warning"
+            "globato.dem.recipes.modifiers.buffer_and_cut.logger.warning"
         ) as warning:
             assert RegionBufferModifier(pct=20).apply(config) == expected
 
@@ -274,7 +280,9 @@ def test_buffer_and_cut_without_a_region_leaves_the_config_alone():
 
 
 def test_buffer_and_cut_with_a_region_does_not_warn_about_it():
-    with patch("globato.recipes.modifiers.buffer_and_cut.logger.warning") as warning:
+    with patch(
+        "globato.dem.recipes.modifiers.buffer_and_cut.logger.warning"
+    ) as warning:
         RegionBufferModifier(pct=20).apply(_config())
 
     warning.assert_not_called()
@@ -323,7 +331,9 @@ def test_buffer_and_cut_default_replaces_the_preset_dem():
     copy_artifact matches on the DEM's name, so if the crop wrote anywhere
     else the un-cropped (buffered) DEM would be the one delivered.
     """
-    preset_fn = Path(globato.__file__).parent / "hooks" / "presets" / "mr_globato.yaml"
+    preset_fn = (
+        Path(globato.__file__).parent / "dem" / "hooks" / "presets" / "mr_globato.yaml"
+    )
     hooks = yaml.safe_load(preset_fn.read_text())["hooks"]
 
     dem_output = [h for h in hooks if h["name"] == "ms_binary_cudem"][0]["args"][

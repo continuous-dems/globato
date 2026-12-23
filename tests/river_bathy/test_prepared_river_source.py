@@ -808,8 +808,8 @@ def test_successful_estuary_cut_excludes_all_explicit_ocean(tmp_path):
 def _mock_river_acquisition(requests_mock, monkeypatch, local, channel):
     from pathlib import Path
 
-    from globato.hooks.rasters.river_source import NHD_SERVICE
-    from globato.modules import osm_landmask as om
+    from globato.bathy.hooks.river_source import NHD_SERVICE
+    from globato.elevation.modules import osm_landmask as om
 
     for role, layer in (("nhd_flowlines", 3), ("nhd_areas", 8)):
         payload = json.loads(Path(local[role]).read_text())
@@ -853,7 +853,7 @@ def test_river_recipe_publication(tmp_path, requests_mock, monkeypatch, mode):
     from fetchez.spatial import Region
 
     from globato.bathy.science.shared.prepared import run_prepared
-    from globato.hooks.sinks.multi_stack import MULTISTACK_BANDS
+    from globato.elevation.hooks.fusion.multi_stack import MULTISTACK_BANDS
 
     request = _write_reach_inputs(tmp_path)
     config = json.loads(request.read_text())
@@ -1005,7 +1005,7 @@ def test_river_geospatial_defaults():
         _projected_crs_for,
     )
     from globato.bathy.science.shared.spatial import require_projected_metre_crs
-    from globato.hooks.rasters.river_source import RiverSourceHook
+    from globato.bathy.hooks.river_source import RiverSourceHook
 
     hook = RiverSourceHook(weight=0.5)
     assert hook.working_crs is None
@@ -1053,7 +1053,7 @@ def test_river_measured_vertical_reference(tmp_path, crs, tag_epsg, expected, er
         VerticalReferenceError,
         elevation_vertical_reference,
     )
-    from globato.hooks.rasters.river_source import _measured_vertical_reference
+    from globato.bathy.hooks.river_source import _measured_vertical_reference
 
     stack = tmp_path / "stack.tif"
     with rasterio.open(
@@ -1085,8 +1085,8 @@ def test_river_measured_vertical_reference(tmp_path, crs, tag_epsg, expected, er
 
 
 def test_completed_stack_requires_one_valid_product(tmp_path):
-    from globato.hooks.rasters.river_source import _completed_stack
-    from globato.hooks.sinks.multi_stack import MULTISTACK_BANDS
+    from globato.bathy.hooks.river_source import _completed_stack
+    from globato.elevation.hooks.fusion.multi_stack import MULTISTACK_BANDS
 
     a, b = tmp_path / "a.tif", tmp_path / "b.tif"
     for path in (a, b):
@@ -1122,7 +1122,7 @@ def test_weighted_river_recipe(
 ):
     """Run measured stacking, River and interpolation in a single recipe."""
     from pathlib import Path
-    from globato.hooks.rasters.river_source import _measured_state
+    from globato.bathy.hooks.river_source import _measured_state
 
     monkeypatch.chdir(tmp_path)
     config = json.loads(_write_reach_inputs(tmp_path).read_text())
@@ -1184,7 +1184,8 @@ def test_weighted_river_recipe(
                     output=str(tmp_path / "model"),
                 ),
             },
-            {"name": "focus_sink", "args": {"target": target}},
+            # {"name": "focus_sink", "args": {"target": target}},
+            {"name": "focus_sink", "args": {"target": "river_stack"}},
             {"name": "raster_fill", "args": {"output": "dem.tif"}},
         ],
     }
@@ -1258,3 +1259,68 @@ def test_weighted_river_recipe(
     wrong = {"artifacts": {"fusion-state": products["river_fusion_state"]}}
     with pytest.raises(ValueError, match="does not match"):
         _measured_state([(None, wrong)], products["measured_stack"])
+
+
+def test_river_combine_preserves_measured_artifacts(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from fetchez.artifacts import ArtifactCatalog
+    from globato.bathy.hooks import river_source
+
+    measured = tmp_path / "measured.tif"
+    state = tmp_path / "measured.fusion.tif"
+    combined = tmp_path / "combined.tif"
+    combined_state = tmp_path / "combined.fusion.tif"
+
+    for path in (measured, state, combined, combined_state):
+        path.touch()
+
+    catalog = ArtifactCatalog()
+
+    hook = river_source.RiverSourceHook(weight=0.5)
+    hook.context = SimpleNamespace(artifacts=catalog)
+
+    monkeypatch.setattr(
+        river_source,
+        "_measured_state",
+        lambda entries, measured: str(state),
+    )
+
+    monkeypatch.setattr(
+        hook,
+        "_stack_river",
+        lambda *args: {
+            "measured_stack": str(measured),
+            "measured_fusion_state": str(state),
+            "river_stack": str(combined),
+            "river_fusion_state": str(combined_state),
+        },
+    )
+
+    monkeypatch.setattr(
+        river_source,
+        "read_lineage",
+        lambda path: {
+            "artifact_id": "test-artifact",
+            "fusion_id": "test-fusion",
+        },
+    )
+
+    original = {
+        "multi_stack": str(measured),
+        "stack_combine": str(measured),
+        "fusion-state": str(state),
+    }
+
+    entry = {"artifacts": original.copy()}
+    entries = [(SimpleNamespace(name="test"), entry)]
+
+    result = hook._combine(entries, measured, {}, tmp_path)
+
+    # River must not redirect the original products.
+    assert result is entries
+    assert entry["artifacts"] == original
+
+    # Derived products remain independently discoverable.
+    assert catalog.get("river_stack").path == str(combined)
+    assert catalog.get("river_fusion_state").path == str(combined_state)

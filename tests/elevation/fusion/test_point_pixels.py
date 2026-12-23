@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from rasterio import Affine
 
-from globato.hooks.transforms.point_pixels import PointPixels
+from globato.elevation.hooks.fusion.point_pixels import PointPixels
 
 
 def _points(xs, ys):
@@ -139,7 +139,7 @@ def test_point_stream_logs_the_pixelated_point_count(caplog):
     import logging
 
     from fetchez.spatial import Region
-    from globato.hooks.transforms.point_pixels import Point2PixelStream
+    from globato.elevation.hooks.fusion.point_pixels import Point2PixelStream
 
     points = np.zeros(
         2, dtype=[("x", "f8"), ("y", "f8"), ("z", "f8"), ("w", "f8"), ("u", "f8")]
@@ -152,7 +152,9 @@ def test_point_stream_logs_the_pixelated_point_count(caplog):
     stream = Point2PixelStream(x_inc="3", y_inc="3")._stream_wrapper(
         iter([points]), entry=entry, region=region
     )
-    with caplog.at_level(logging.INFO, logger="globato.hooks.transforms.point_pixels"):
+    with caplog.at_level(
+        logging.INFO, logger="globato.elevation.hooks.fusion.point_pixels"
+    ):
         list(stream)
 
     assert any("Pixelated" in r.getMessage() for r in caplog.records)

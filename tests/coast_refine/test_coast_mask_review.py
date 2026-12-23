@@ -29,7 +29,7 @@ from globato.coast_refine.grid_native_fusion import (
 )
 from globato.coast_refine.masking import write_masked_tiff
 from globato.coast_refine.source_receipt import verify_accepted_source
-from globato.hooks.transforms.point_pixels import FUSION_BANDS
+from globato.elevation.hooks.fusion.point_pixels import FUSION_BANDS
 
 
 def state_file(path, transform, crs, shape=(16, 24), values=None):

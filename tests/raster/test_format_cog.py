@@ -10,9 +10,9 @@ import yaml
 from rasterio.transform import from_origin
 
 import globato
-from globato.hooks.metadata.metadata import RasterMetadataHook
-from globato.hooks.rasters.base import RasterCOG
-from globato.hooks.viz.geohillshade import GeoHillshade
+from globato.elevation.hooks.provenance.metadata import RasterMetadataHook
+from globato.raster.hooks.base import RasterCOG
+from globato.viz.perspecto.hooks.geohillshade import GeoHillshade
 
 
 # Bigger than one 256 px block: a single-block file with no overviews is
@@ -196,7 +196,9 @@ def test_viz_geoshade_cog_option_delivers_a_cog_hillshade(tile_dir):
 def test_mr_globato_has_one_format_cog_and_asks_the_hillshade_for_a_cog():
     """Preset overrides are matched by hook name, so a second format_cog would
     receive every override meant for the first (e.g. the same 'output')."""
-    preset_fn = Path(globato.__file__).parent / "hooks" / "presets" / "mr_globato.yaml"
+    preset_fn = (
+        Path(globato.__file__).parent / "dem" / "hooks" / "presets" / "mr_globato.yaml"
+    )
     hooks = yaml.safe_load(preset_fn.read_text())["hooks"]
 
     assert [h["name"] for h in hooks].count("format_cog") == 1
