@@ -22,6 +22,7 @@ from globato.streams.readers.icesat2 import (
     _as_atl24_time,
     _atl24_release_shift,
     _atl24_rows_in_atl03,
+    _has_signal_confidence,
     _per_photon,
     _photon_index_within_segment,
     _points_in_tree,
@@ -466,6 +467,22 @@ def test_atl24_min_bathy_confidence_is_applied(tmp_path, offline):
     )
 
     assert np.flatnonzero(df["ph_h_classed"] == 40).tolist() == SEAFLOOR_ROWS[1:]
+
+
+def test_signal_confidence_does_not_apply_to_atl24_seafloor():
+    df = pd.DataFrame(
+        {
+            # Land below and at the levels, ATL24 seafloor below them, and a photon
+            # called seafloor by something other than ATL24.
+            "ph_h_classed": [1, 1, 40, 40, 40],
+            "confidence": [1, 4, 0, 1, 1],
+            "bathy_confidence": [-1.0, -1.0, 0.0, 0.9, -1.0],
+        }
+    )
+
+    kept = _has_signal_confidence(df, [2, 3, 4])
+
+    assert kept.tolist() == [False, True, True, True, False]
 
 
 def test_atl24_that_does_not_line_up_raises(tmp_path, offline):

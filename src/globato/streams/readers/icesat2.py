@@ -272,6 +272,19 @@ def _atl24_rows_in_atl03(
     return in_file, rows
 
 
+def _has_signal_confidence(df, levels):
+    """Flag the photons whose ATL03 signal confidence is one of `levels`.
+
+    A photon ATL24 labels as seafloor passes whatever its signal confidence. The
+    reader's is ATL03's confidence for land, which is often low over water, and
+    ATL24 has judged the photon for itself (see `min_bathy_confidence`).
+    """
+
+    # bathy_confidence is -1 on every photon that ATL24 did not label.
+    is_atl24_seafloor = (df["ph_h_classed"] == 40) & (df["bathy_confidence"] >= 0)
+    return df["confidence"].isin(levels) | is_atl24_seafloor
+
+
 def _atl24_release_shift(times, differences, at, window=1.0, min_count=10):
     """Estimate how far ATL24's photon positions sit from this ATL03 file's.
 
@@ -2009,7 +2022,7 @@ class ATL03Reader(IceSat2Reader):
 
                     if self.confidence_levels:
                         dataset = dataset[
-                            dataset["confidence"].isin(self.confidence_levels)
+                            _has_signal_confidence(dataset, self.confidence_levels)
                         ]
 
                     if self.classes:
