@@ -7,7 +7,6 @@
 <p align="center"><em>Domo Arigato, Multi-Resolution Globato.</em></p>
 
 <p align="center">
-  <a href="https://github.com/continuous-dems/globato"><img src="https://img.shields.io/badge/version-0.3.8-blue.svg" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.12+-yellow.svg" alt="Python"></a>
   <a href="https://badge.fury.io/py/globato"><img src="https://badge.fury.io/py/globato.svg" alt="PyPI version"></a>
@@ -43,7 +42,7 @@ Would you like to know more? Check out our [Official Documentation](https://glob
 
 * **The Globato CLI:** Generate and run globato recipes, fetch elevation data sources, visualize your data all in the command line.
 
-* **DEM Recipes:** Build reproducable DEMs using simple YAML recipes.
+* **DEM Recipes:** Build reproducible DEMs using simple YAML recipes.
 
 * **Module Bundles:** Use pre-configured module bundles for quick DEM generation in your region.
 
@@ -51,6 +50,6 @@ Would you like to know more? Check out our [Official Documentation](https://glob
 
 ## ⚖ License
 
-This project is licensed under the MIT License - see the [LICENSE](https://github.com/continuous-dems/fetchez/blob/main/LICENSE) file for details.
+This project is licensed under the MIT License - see the [LICENSE](https://github.com/continuous-dems/globato/blob/main/LICENSE) file for details.
 
 Copyright (c) 2010-2026 Regents of the University of Colorado

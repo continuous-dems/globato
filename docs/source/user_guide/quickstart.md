@@ -111,14 +111,14 @@ globato recipes info quick-coastal
 Let's run the `quick-coastal` recipe with `globato run` to see what our region looks like. We can use the -R (Region) flag to set the region. To keep it simple, we'll use the `loc` feature to set the region to a quarter degree tile around San Diego, California.
 
 ```bash
-globato run quick-coastal -R loc:"portland, me" --shared-cache sd_data -D sd_quick
+globato run quick-coastal -R loc:"San Diego" --shared-cache sd_data -D sd_quick
 ```
 
 **What just happened?**
 
-* Globato queried the loc:"portland, me" geocoder and grabbed the bounding box.
+* Globato queried the loc:"San Diego" geocoder and grabbed the bounding box.
 
-* It dispatched the fetchez engine to download elvation and bathymetry data for exactly that area.
+* It dispatched the fetchez engine to download elevation and bathymetry data for exactly that area.
 
 * It downloaded OpenStreetMap coastline vectors to act as a coastal barrier.
 
@@ -284,7 +284,7 @@ globato sources info crm-bathy-topo
      ⤷ spatial_crop
 ```
 
-Let's build a higher resolution DEM of San Diego using the standard `crm-bathy-topo` dataset bundle, which include NOAA MBDB (Multibeam) bathymetry, NED topography, and more. This data source bundle holds many of the typical Topographic-Bathymetric datasets for the continental U.S., suitable for Coastal Releif Model (CRM).
+Let's build a higher resolution DEM of San Diego using the standard `crm-bathy-topo` dataset bundle, which includes NOAA MBDB (Multibeam) bathymetry, NED topography, and more. This data source bundle holds many of the typical Topographic-Bathymetric datasets for the continental U.S., suitable for Coastal Relief Model (CRM).
 
 ```bash
 globato build -R loc:"San Diego" crm-bathy-topo -E 1s -O san_diego --shared-cache sd_data -D sd_crm
