@@ -248,6 +248,7 @@ class RiverSourceHook(FetchHook):
         nhd_flowlines=None,
         nhd_areas=None,
         osm_topology=None,
+        coast_mask_group=None,
         output="river",
         river=None,
         exclude_measured_from_source=False,
@@ -305,6 +306,9 @@ class RiverSourceHook(FetchHook):
             raise ValueError(
                 "Provide both local NHD layers or use acquisition for both"
             )
+        if coast_mask_group is not None and osm_topology is not None:
+            raise ValueError("Choose coast_mask_group or osm_topology")
+        self.coast_mask_group = coast_mask_group
         self.osm_topology = _local_input(osm_topology)
         self.output = Path(output).expanduser()
         if river is not None and not isinstance(river, dict):
@@ -345,15 +349,36 @@ class RiverSourceHook(FetchHook):
             )
         return paths
 
-    def _osm_topology(self, source_aoi, inputs, cache):
+    def _water_topology(self, entries, measured, source_aoi, inputs, cache):
+        """Resolve one classified topology for the existing River preparation."""
         if self.osm_topology:
             return self.osm_topology
 
-        from globato.utils import resolve_barrier
-
         w, e, s, n = require_aoi_wesn(source_aoi)
         pad = self.osm_resolution * self.osm_margin_cells
-        aoi = "/".join(map(str, (w - pad, e + pad, s - pad, n + pad)))
+        west, east, south, north = w - pad, e + pad, s - pad, n + pad
+
+        if self.coast_mask_group is not None:
+            from shapely.geometry import box
+            from globato.coast_refine.global_refinement import resolve_group_publication
+
+            indexes = {
+                (entry.get("artifacts") or {}).get("coast_mask_groups_index")
+                for _, entry in entries
+            }
+            if len(indexes) != 1 or None in indexes:
+                raise ValueError("River requires one completed Coast Mask group index")
+            _, _, _, artifact = resolve_group_publication(
+                entries[0][1], self.coast_mask_group
+            )
+            topology = artifact.barrier_for(measured)
+            if not artifact._coverage_covers(box(west, south, east, north)):
+                raise ValueError("Coast Mask must cover the buffered River source AOI")
+            return str(topology)
+
+        from globato.utils import resolve_barrier
+
+        aoi = "/".join(map(str, (west, east, south, north)))
         raw = self._acquire(
             aoi,
             [
@@ -635,7 +660,9 @@ class RiverSourceHook(FetchHook):
             nhd_aoi=nhd_aoi,
             nhd_snap_m=self.nhd_snap_m,
             **nhd,
-            osm_topology=self._osm_topology(source_aoi, inputs, cache),
+            osm_topology=self._water_topology(
+                entries, measured, source_aoi, inputs, cache
+            ),
             osm_resolution=self.osm_resolution,
             osm_margin_cells=self.osm_margin_cells,
             river=self.river,
