@@ -273,7 +273,11 @@ def run_prepared(
         for key in sorted(path_keys)
         if config.get(key)
     }
-    for key in ("nhd_flowlines", "nhd_areas", "osm_topology"):
+    if "osm_topology" in inputs and Path(
+        inputs["osm_topology"]["path"]
+    ).suffix.lower() not in (".geojson", ".gpkg"):
+        raise ValueError("osm_topology must be a local GeoJSON or GeoPackage")
+    for key in ("nhd_flowlines", "nhd_areas"):
         if key in inputs and Path(inputs[key]["path"]).suffix.lower() != ".geojson":
             raise ValueError(f"{key} must be a local GeoJSON file")
     measured_path = inputs["measured_values"]["path"]
