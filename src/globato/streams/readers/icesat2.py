@@ -80,6 +80,13 @@ def _readable_h5(path):
 # Pulses are 1e-4 s apart, so 5e-6 s is well clear of both.
 ATL24_PULSE_TOLERANCE = 5e-6
 
+# How closely (meters) ATL24 and ATL03 must agree on an un-refracted photon's
+# ellipsoid height for it to count as the same photon, and the share of those
+# photons that must agree for a row offset to be trusted. Two ATL03 releases put
+# a photon's height within about 3 cm of each other. See `_offset_from_heights`.
+ATL24_HEIGHT_TOLERANCE = 0.1
+ATL24_HEIGHT_MIN_SHARE = 0.9
+
 # Photon class codes ATL03Reader writes to ``ph_h_classed``, each with a
 # description, in the order its help text lists them. ATL03Reader.meta_desc is
 # built from this, so read this rather than parsing that text.
@@ -199,8 +206,46 @@ def _read_sorted_block(column, first, last):
     return start, block
 
 
+def _offset_from_heights(offsets, index_ph, atl24_h, atl03_h):
+    """Pick the row offset that puts ATL24's photons on ATL03 photons of their height.
+
+    Args:
+        offsets: The row offsets to choose from, each of which keeps every photon
+            on a row of the ATL03 beam.
+        index_ph: ``index_ph`` of photons that ATL24 does not refract.
+        atl24_h: Their ellipsoid heights in ATL24.
+        atl03_h: Ellipsoid height of every photon of the ATL03 beam, in file order.
+
+    Returns:
+        The offset at which the most heights agree, or ``None`` if too few agree
+        there or another offset does as well.
+    """
+    if not len(index_ph):
+        return None
+    share = np.array(
+        [
+            np.mean(
+                np.abs(atl24_h - atl03_h[index_ph - offset]) <= ATL24_HEIGHT_TOLERANCE
+            )
+            for offset in offsets
+        ]
+    )
+    best = np.flatnonzero(share == share.max())
+    if share.max() < ATL24_HEIGHT_MIN_SHARE or len(best) > 1:
+        return None
+    return offsets[best[0]]
+
+
 def _atl24_rows_in_atl03(
-    atl03_dt, atl24_dt, atl24_index_ph, epoch, tolerance=ATL24_PULSE_TOLERANCE
+    atl03_dt,
+    atl24_dt,
+    atl24_index_ph,
+    epoch,
+    tolerance=ATL24_PULSE_TOLERANCE,
+    *,
+    atl03_h=None,
+    atl24_h=None,
+    unrefracted=None,
 ):
     """Find the ATL03 heights row of each ATL24 photon.
 
@@ -214,18 +259,29 @@ def _atl24_rows_in_atl03(
     trip ATL24's was stored with (see `_as_atl24_time`), and a photon belongs
     to the nearest ATL03 pulse within ``tolerance``.
 
+    Where few ATL24 photons fall in the ATL03 file, or none is the first or last
+    of its pulse, more than one offset can fit the pulses. The heights then settle
+    it, if they are given: at the right offset, the photons ATL24 does not refract
+    have the same height in both products.
+
     Args:
         atl03_dt: ``heights/delta_time`` of one ATL03 beam, in file order.
         atl24_dt: ``delta_time`` of the same beam in ATL24.
         atl24_index_ph: ``index_ph`` of the same beam in ATL24.
         epoch: ``ancillary_data/atlas_sdp_gps_epoch``, in GPS seconds.
         tolerance: Seconds. See `ATL24_PULSE_TOLERANCE`.
+        atl03_h: Ellipsoid height of each ATL03 photon.
+        atl24_h: Ellipsoid height (``ellipse_h``) of each ATL24 photon.
+        unrefracted: Flags the ATL24 photons that ATL24 does not refract. The
+            three are used together, and only if the pulses leave a choice.
 
     Returns:
         ``(in_file, rows)``. ``in_file`` flags the ATL24 photons whose pulse is
-        in the ATL03 file, and ``rows`` holds the ATL03 row of each of those.
-        ``None`` if the rows cannot be established: no single offset fits, or
-        a photon lands outside its pulse, or two photons land on one row.
+        in the ATL03 file, and ``rows`` holds the ATL03 row of each of those, or
+        is ``None`` if several offsets fit and the heights do not single one out.
+        ``None`` in place of the pair if the two products contradict each other:
+        no offset fits, or a photon lands outside its pulse, or two photons land
+        on one row.
     """
     # Put ATL03's delta_time through ATL24's round trip, so that the two
     # products hold bit-equal values for the same transmit pulse.
@@ -252,12 +308,25 @@ def _atl24_rows_in_atl03(
 
     # Each photon bounds the offset: its row must fall between the first and
     # last row of its pulse. Take the tightest lower and upper bounds over all
-    # photons; the offset is known only if they meet at a single value.
+    # photons. If they cross, no offset fits; if they do not meet, several do.
     pulse = pulse[in_file]
     index_ph = np.asarray(atl24_index_ph)[in_file].astype(np.int64)
     offset = np.max(index_ph - last_row[pulse])
-    if offset != np.min(index_ph - first_row[pulse]):
+    highest = np.min(index_ph - first_row[pulse])
+    if offset > highest:
         return None
+    if offset < highest:
+        if atl03_h is None or atl24_h is None or unrefracted is None:
+            return in_file, None
+        use = np.asarray(unrefracted)[in_file]
+        offset = _offset_from_heights(
+            np.arange(offset, highest + 1),
+            index_ph[use],
+            np.asarray(atl24_h)[in_file][use],
+            np.asarray(atl03_h),
+        )
+        if offset is None:
+            return in_file, None
 
     # Check the result before trusting it: every row must exist, belong to the
     # photon's own pulse, and be claimed by one photon only.
@@ -1082,12 +1151,30 @@ class ATL03Reader(IceSat2Reader):
                 if not np.any(is_bathy):
                     return df
 
+                # ATL24 leaves the sea surface un-refracted, and unclassified
+                # photons at or above it.
+                unrefracted = (atl24_class == 41) | (
+                    (atl24_class == 0) & (atl24_surface_h - atl24_z <= 0)
+                )
+                atl03_h_ph = (
+                    df["photon_meantide"].to_numpy()
+                    - df["photon_tide_f2m"].to_numpy()
+                    + df["photon_geoid"].to_numpy()
+                    + df["photon_f2m"].to_numpy()
+                )
+
                 # Join ATL24 → ATL03 photon by photon. delta_time is per
                 # transmit pulse, and a pulse usually returns several photons,
                 # so it cannot pick out the seafloor photon on its own. df must
                 # still hold every heights row of this beam, in file order.
                 found = _atl24_rows_in_atl03(
-                    df["delta_time"].to_numpy(), atl24_dt, atl24_index_ph, epoch
+                    df["delta_time"].to_numpy(),
+                    atl24_dt,
+                    atl24_index_ph,
+                    epoch,
+                    atl03_h=atl03_h_ph,
+                    atl24_h=atl24_ellipse_h,
+                    unrefracted=unrefracted,
                 )
                 if found is None:
                     self._aux_failed(
@@ -1096,6 +1183,18 @@ class ATL03Reader(IceSat2Reader):
                     )
                     return df
                 in_file, all_rows = found
+                if all_rows is None:
+                    # This beam's few photons cannot be placed. That says nothing
+                    # against the rest of the granule, so go on with that.
+                    n_bathy = np.count_nonzero(is_bathy & in_file)
+                    if n_bathy:
+                        logger.warning(
+                            f"Cannot tell which photons of {laser} in "
+                            f"{os.path.basename(self.fn)} are the {n_bathy} seafloor "
+                            f"photon(s) of {os.path.basename(atl24_fn)}, so they are "
+                            "not labeled: neither pulse times nor heights settle it."
+                        )
+                    return df
 
                 # all_rows runs over the ATL24 photons flagged in_file, in order.
                 rows = all_rows[is_bathy[in_file]]
@@ -1103,23 +1202,13 @@ class ATL03Reader(IceSat2Reader):
                 if len(rows):
                     # ATL24's positions come from the ATL03 release it was built
                     # from. Measure how far that puts them from this file's, on
-                    # the photons ATL24 leaves un-refracted (sea surface, and
-                    # unclassified photons at or above it), and take it off, so
+                    # the photons ATL24 leaves un-refracted, and take it off, so
                     # that bathymetry keeps ATL24's refraction correction but
                     # sits among this file's photons like every other class.
-                    unrefracted = in_file & (
-                        (atl24_class == 41)
-                        | ((atl24_class == 0) & (atl24_surface_h - atl24_z <= 0))
-                    )
+                    unrefracted &= in_file
                     ref_rows = all_rows[unrefracted[in_file]]
                     atl03_lat = df["latitude"].to_numpy()
                     atl03_lon = df["longitude"].to_numpy()
-                    atl03_h_ph = (
-                        df["photon_meantide"].to_numpy()
-                        - df["photon_tide_f2m"].to_numpy()
-                        + df["photon_geoid"].to_numpy()
-                        + df["photon_f2m"].to_numpy()
-                    )
                     shift = _atl24_release_shift(
                         atl24_dt[unrefracted],
                         {

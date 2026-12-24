@@ -219,6 +219,59 @@ def test_atl24_rows_are_refused_when_the_photons_do_not_line_up():
     assert _atl24_rows_in_atl03(with_extra_photon, atl24_dt, index_ph, EPOCH) is None
 
 
+# Photons from inside their pulses. Row 8 is the second of a 4-photon pulse and row
+# 3 the last of a 3-photon one, so the pulses alone allow offsets of OFFSET and
+# OFFSET + 1. Without row 3 they allow OFFSET - 1 too.
+AMBIGUOUS_ROWS = [3, 8, 9]
+
+
+def _ambiguous_beam(rows=AMBIGUOUS_ROWS):
+    atl03_dt = _atl03_delta_time()
+    rows = np.array(rows)
+    return atl03_dt, rows, _atl24_time(atl03_dt[rows]), rows + OFFSET
+
+
+def test_heights_settle_an_offset_that_the_pulses_leave_open():
+    atl03_dt, rows, atl24_dt, index_ph = _ambiguous_beam()
+    atl03_h = np.arange(len(atl03_dt), dtype=float)
+    # The last photon is a refracted seafloor photon, so its height disagrees.
+    atl24_h = atl03_h[rows] + [0.03, 0.03, 1.5]
+
+    in_file, found = _atl24_rows_in_atl03(
+        atl03_dt,
+        atl24_dt,
+        index_ph,
+        EPOCH,
+        atl03_h=atl03_h,
+        atl24_h=atl24_h,
+        unrefracted=np.array([True, True, False]),
+    )
+
+    assert in_file.all()
+    assert found.tolist() == rows.tolist()
+
+
+@pytest.mark.parametrize("case", ["flat", "disagree", "all-refracted", "not-given"])
+def test_an_offset_nothing_settles_is_left_open(case):
+    atl03_dt, rows, atl24_dt, index_ph = _ambiguous_beam()
+    atl03_h = np.arange(len(atl03_dt), dtype=float)
+    if case == "flat":  # every offset fits equally well
+        atl03_h[:] = 0.0
+    atl24_h = atl03_h[rows] + (50.0 if case == "disagree" else 0.0)
+    heights = {
+        "atl03_h": atl03_h,
+        "atl24_h": atl24_h,
+        "unrefracted": np.full(len(rows), case != "all-refracted"),
+    }
+
+    in_file, found = _atl24_rows_in_atl03(
+        atl03_dt, atl24_dt, index_ph, EPOCH, **({} if case == "not-given" else heights)
+    )
+
+    assert in_file.all()
+    assert found is None
+
+
 def _atl03_photons(n):
     """Latitude, longitude and ellipsoid height of the ATL03 photons: a sea surface
     at the geoid, with the seafloor photons 6 m below it before refraction."""
@@ -258,7 +311,11 @@ def _write_atl24(path, atl03_dt, laser="gt1l", outside=1, order=None, sea_surfac
     with h5py.File(path, "w") as f:
         f["ancillary_data/atlas_sdp_gps_epoch"] = np.array([EPOCH])
         for name, values in columns.items():
-            f.create_dataset(f"{laser}/{name}", data=values[order], chunks=(CHUNK,))
+            f.create_dataset(
+                f"{laser}/{name}",
+                data=values[order],
+                chunks=(min(CHUNK, len(order)),),
+            )
     return (index_ph - OFFSET)[order]
 
 
@@ -391,6 +448,48 @@ def test_atl24_min_bathy_confidence_is_applied(tmp_path, offline):
     )
 
     assert np.flatnonzero(df["ph_h_classed"] == 40).tolist() == SEAFLOOR_ROWS[1:]
+
+
+def _apply_atl24_rows(tmp_path, rows):
+    """Apply an ATL24 file holding only the given rows, and the seafloor photon that
+    `_write_atl24` puts outside the ATL03 file. Returns the frame before and after."""
+    atl03_dt = _atl03_delta_time()
+    atl24_fn = tmp_path / "ATL24_20241107234251_08052501_006_01_002_01.h5"
+    written = _write_atl24(atl24_fn, atl03_dt)
+    keep = np.flatnonzero(np.isin(written, rows))
+    _write_atl24(atl24_fn, atl03_dt, order=np.r_[0, keep])
+    before = _atl03_frame(atl03_dt)
+    after = _reader(tmp_path).apply_atl24_classifications(
+        before.copy(), str(atl24_fn), "gt1l", None, None
+    )
+    return before, after
+
+
+def test_atl24_seafloor_is_labeled_where_heights_settle_the_rows(tmp_path, offline):
+    _, after = _apply_atl24_rows(tmp_path, AMBIGUOUS_ROWS)
+
+    assert np.flatnonzero(after["ph_h_classed"] == 40).tolist() == [9]
+
+
+def test_atl24_seafloor_that_cannot_be_placed_is_skipped_not_an_error(
+    tmp_path, offline, caplog
+):
+    # Row 8 is sea surface, and so is row 7 beside it: their heights are the same.
+    with caplog.at_level(logging.WARNING, logger="globato.streams.readers.icesat2"):
+        before, after = _apply_atl24_rows(tmp_path, [8, 9])
+
+    pd.testing.assert_frame_equal(after, before)
+    assert any("1 seafloor photon(s)" in m for m in _warnings(caplog))
+
+
+def test_atl24_photons_that_cannot_be_placed_do_not_matter_without_seafloor(
+    tmp_path, offline, caplog
+):
+    with caplog.at_level(logging.WARNING, logger="globato.streams.readers.icesat2"):
+        before, after = _apply_atl24_rows(tmp_path, [8])
+
+    pd.testing.assert_frame_equal(after, before)
+    assert _warnings(caplog) == []
 
 
 def test_atl24_that_does_not_line_up_raises(tmp_path, offline):
