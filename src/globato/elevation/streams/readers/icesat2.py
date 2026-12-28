@@ -44,7 +44,8 @@ import rasterio
 logger = logging.getLogger(__name__)
 
 # Aux products that may be paired with an ATL03 granule of a different release.
-# NSIDC reprocesses ATL24 on its own schedule, so its release rarely matches.
+# NSIDC reprocesses ATL24 on its own schedule, so its release does not always
+# match. One that does is used whenever it exists (see ATL03Reader.fetch_atlxx).
 # Its join checks every photon against delta_time, which is the same in every
 # release, and leaves the beam alone if the photon rows do not line up (see
 # _atl24_rows_in_atl03). Everything else (ATL08 in particular) joins on photon
@@ -269,6 +270,19 @@ def _atl24_rows_in_atl03(
     if len(np.unique(rows)) != len(rows):
         return None
     return in_file, rows
+
+
+def _has_signal_confidence(df, levels):
+    """Flag the photons whose ATL03 signal confidence is one of `levels`.
+
+    A photon ATL24 labels as seafloor passes whatever its signal confidence. The
+    reader's is ATL03's confidence for land, which is often low over water, and
+    ATL24 has judged the photon for itself (see `min_bathy_confidence`).
+    """
+
+    # bathy_confidence is -1 on every photon that ATL24 did not label.
+    is_atl24_seafloor = (df["ph_h_classed"] == 40) & (df["bathy_confidence"] >= 0)
+    return df["confidence"].isin(levels) | is_atl24_seafloor
 
 
 def _atl24_release_shift(times, differences, at, window=1.0, min_count=10):
@@ -739,12 +753,42 @@ class ATL03Reader(IceSat2Reader):
             raise AuxiliaryDataError(message) from cause
         logger.warning(f"{message} Continuing without it (strict_aux is off).")
 
+    def _cached_atlxx(self, atl03_fn, short_name, name_filter):
+        """Return the newest readable granule on disk that matches, or None.
+
+        Looks in the ATL03 file's folder, then the cache. An unreadable match in
+        the cache is deleted.
+        """
+
+        for d in [os.path.dirname(atl03_fn), self.cache_dir]:
+            matches = glob.glob(os.path.join(d, f"{short_name}_{name_filter}*.h5"))
+            for match in _newest_first(matches):
+                if _readable_h5(match):
+                    return match
+                # A partial download, most likely. Only the cache is ours to
+                # clean up; a file elsewhere is left alone.
+                if os.path.abspath(d) == os.path.abspath(self.cache_dir):
+                    logger.warning(
+                        f"{os.path.basename(match)} in the cache is not a readable "
+                        "HDF5 file (an interrupted download?); deleting it and "
+                        "fetching it again."
+                    )
+                    os.remove(match)
+                else:
+                    logger.warning(f"Ignoring {match}: it is not a readable HDF5 file.")
+        return None
+
     def fetch_atlxx(self, atl03_fn, short_name="ATL08"):
         """Return the path of the ATLxx granule that goes with an ATL03 granule.
 
         It is taken from the ATL03 file's folder or the cache if a readable copy is
         there (an unreadable one in the cache is deleted and fetched again), and
         otherwise looked up at NASA and downloaded into the cache.
+
+        A granule built from the same ATL03 release is wanted. For the products in
+        CROSS_RELEASE_AUX, one from another release is used only when neither the
+        disk nor NASA has a matching one, so a copy cached before NSIDC reprocessed
+        the product does not keep the new one from being fetched.
 
         Returns None if no such granule exists, which is routine (open ocean has no
         ATL08, and most of the world no ATL24): the ATL03 granule is then read
@@ -775,28 +819,12 @@ class ATL03Reader(IceSat2Reader):
         if short_name.upper() in CROSS_RELEASE_AUX:
             filters.append(atlxx_filter_no_ver)
 
-        # Check Local/Cache
-        for d in [os.path.dirname(atl03_fn), self.cache_dir]:
-            for filt in filters:
-                matches = glob.glob(os.path.join(d, f"{short_name}_{filt}*.h5"))
-                for match in _newest_first(matches):
-                    if _readable_h5(match):
-                        return match
-                    # A partial download, most likely. Only the cache is ours to
-                    # clean up; a file elsewhere is left alone.
-                    if os.path.abspath(d) == os.path.abspath(self.cache_dir):
-                        logger.warning(
-                            f"{os.path.basename(match)} in the cache is not a readable "
-                            "HDF5 file (an interrupted download?); deleting it and "
-                            "fetching it again."
-                        )
-                        os.remove(match)
-                    else:
-                        logger.warning(
-                            f"Ignoring {match}: it is not a readable HDF5 file."
-                        )
-
+        # Finish with one release, on disk and at NASA, before trying the next.
         for filt in filters:
+            cached = self._cached_atlxx(atl03_fn, short_name, filt)
+            if cached is not None:
+                return cached
+
             fetcher = earthdata.IceSat2(
                 src_region=None,
                 verbose=self.verbose,
@@ -811,7 +839,7 @@ class ATL03Reader(IceSat2Reader):
                 self._aux_failed(
                     f"Looking up the {short_name} granule for {bn} failed: {e}", e
                 )
-                return None
+                continue
 
             if fetcher.results:
                 # Same ordering as the cache check above, so a cached file and a
@@ -835,7 +863,6 @@ class ATL03Reader(IceSat2Reader):
                     f"Downloading {os.path.basename(dst_fn)} ({short_name} for {bn}) "
                     f"failed (status {status!r})."
                 )
-                return None
 
         # Debug, not a warning: plenty of ATL03 granules (open ocean, for one)
         # never had an ATL08 product, so this is routine.
@@ -1995,7 +2022,7 @@ class ATL03Reader(IceSat2Reader):
 
                     if self.confidence_levels:
                         dataset = dataset[
-                            dataset["confidence"].isin(self.confidence_levels)
+                            _has_signal_confidence(dataset, self.confidence_levels)
                         ]
 
                     if self.classes:
