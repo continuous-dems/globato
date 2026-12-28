@@ -77,7 +77,9 @@ class _WaterGrid:
         return data
 
     def samples(self, xy):
-        rc = np.column_stack(rasterio.transform.rowcol(self.grid, *self.inverse(*xy.T)))
+        # Rasterio 1.4.1 returns floored pixel indices as floats.
+        rows, cols = rasterio.transform.rowcol(self.grid, *self.inverse(*xy.T))
+        rc = np.column_stack((rows, cols)).astype(np.intp, copy=False)
         inside = ((rc >= 0) & (rc < self.shape)).all(axis=1)
         hit = np.zeros(len(rc), bool)
         # Group by tile, so a long diagonal reach never needs its full bounding box.
