@@ -28,7 +28,7 @@ from globato.bathy.science.shared.raster.vertical_reference import (
 from globato.bathy.science.shared.spatial import aoi_contains
 
 PREPARED_EXECUTION_VERSION = "1"
-NHD_NETWORK_PREPARATION_VERSION = "3"
+NHD_NETWORK_PREPARATION_VERSION = "4"
 RIVER_DOMAIN_PREPARATION_VERSION = "4"
 
 # Earlier prepared requests copied these settings from the acquisition workflow.
@@ -127,13 +127,14 @@ def _river(config: dict, *, root: Path, output: Path, cache: Path):
             build_river_domain_masks,
         )
 
-        masks = build_river_domain_masks(
+        domain, masks = build_river_domain_masks(
             domain,
             source_aoi=str(config["source_aoi"]),
             topology=_file(config["osm_topology"], root),
             osm_resolution=float(config["osm_resolution"]),
             osm_margin_cells=config["osm_margin_cells"],
             output=output / "domain",
+            refine=not config.get("network"),
         )
         masks["permission_mask"] = masks["river_domain_mask"]
     else:
@@ -147,6 +148,13 @@ def _river(config: dict, *, root: Path, output: Path, cache: Path):
             )
             if config.get(key)
         }
+
+        if not config.get("network") and "connected_water_mask" in masks:
+            from globato.bathy.science.river.science.source_preparation.channel_geometry import (
+                refine_domain,
+            )
+
+            domain = refine_domain(domain, masks["connected_water_mask"], output)
 
     request = RiverRunRequest(
         export_aoi=domain.export_aoi,

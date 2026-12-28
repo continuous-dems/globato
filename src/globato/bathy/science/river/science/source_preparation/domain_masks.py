@@ -152,7 +152,8 @@ def build_river_domain_masks(
     osm_resolution: float,
     osm_margin_cells: int,
     output: Path,
-) -> dict[str, Path]:
+    refine: bool,
+) -> tuple[CanonicalSourceDomain, dict[str, Path]]:
     """Generate River eligibility and estuary masks without changing the solver."""
     paths = {key: output / name for key, name in DOMAIN_MASK_FILES.items()}
     network = domain.canonical.canonical_network_gpkg
@@ -171,6 +172,14 @@ def build_river_domain_masks(
         connected=paths["connected_water_mask"],
         marine=paths["marine_water_mask"],
     )
+
+    if refine:
+        from .channel_geometry import refine_domain
+
+        domain = refine_domain(domain, paths["connected_water_mask"], output)
+        if network != domain.canonical.canonical_network_gpkg:
+            network = domain.canonical.canonical_network_gpkg
+            polygons = gpd.read_file(network, layer=RIVER_CANONICAL_POLYGON_LAYER)
 
     resolution = domain.target_resolution_m
     crs = require_projected_metre_crs(domain.projected_crs)
@@ -251,4 +260,4 @@ def build_river_domain_masks(
     _write_binary_mask(paths["river_domain_mask"], eligible, profile, nodata=None)
     _write_binary_mask(paths["estuary_clip_mask"], estuary, profile)
     _write_binary_mask(paths["estuary_transition_mask"], transition, profile)
-    return paths
+    return domain, paths
