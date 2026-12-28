@@ -243,7 +243,9 @@ markers = [
     "slow: expensive end-to-end and scientific integration tests",
 ]
 filterwarnings = [
-    "ignore::pydantic.warnings.PydanticDeprecatedSince20",
+    # Pydantic is an optional transitive dependency. Avoid importing
+    # its warning classes when parsing pytest configuration.
+    'ignore::DeprecationWarning:^pydantic(\.|$)',
     "ignore:.*Support for class-based `config` is deprecated.*",
     "ignore::DeprecationWarning:planetary_computer.*"
 ]
