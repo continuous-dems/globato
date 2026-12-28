@@ -137,16 +137,48 @@ utilities.
    outlet is inferred rather than measured.
 4. Annotate branch order, junctions and connected longitudinal profile
    segments for the existing River solver.
+5. When connected water is available, check the selected outlet profile
+   against it. River can reroute short dry sections between wet endpoints,
+   keeping tributaries attached, and extend an existing channel polygon
+   through adjacent connected water toward the mouth. A downstream reach
+   gains support only if it crosses the extended polygon's interior.
+   River recomputes distances along the adjusted network. The existing
+   ocean, estuary and permission masks still govern prediction eligibility.
 
 Ambiguous endpoint matches, self-intersecting reaches and multipart lines
-that cannot be merged without reversing their parts are rejected. No
-hydrographic network repair is attempted. If no supported channel is
+that cannot be merged without reversing their parts are rejected. If no supported channel is
 available, the request can return `not_applicable` instead.
+
+### Limits of connected-water refinement
+
+River follows the outlet profile through consecutive, forward-directed reaches
+with one channel owner. It leaves unbracketed dry ends and internal ownership
+gaps alone. It can extend the last supported polygon toward the mouth.
+The following bounds are conservative heuristics for the tested coastal
+channels. They are measured in the network's projected CRS.
+
+| Decision | Purpose |
+| --- | --- |
+| Look for wet paths within 240 m of the profile and add water within 120 m of the routed line | Allow a detour while limiting expansion into nearby open water. |
+| Consider dry spans from two grid cells to 800 m, including up to 40 m of wet line at each end when joining | Ignore pixel noise and avoid reconstructing long missing reaches. The 800 m limit applies to the bracketed span before joining. |
+| Weight path length by `1 + 12 / (clearance + 2)` with clearance in metres | Favor cells away from banks while permitting narrow passages. |
+| Accept lengths between 65% and 150% of the replaced interval and tributary moves up to 150 m | Reject large shortcuts, long detours and distant junctions. |
+
+Raster reads use tiles of up to 2,048 by 2,048 cells. River joins wet
+fragments across tile seams before checking channel ownership. A local
+path search exceeding 500,000 cells logs a warning and leaves that span
+unrouted to bound graph memory. Geometry changes can affect bank samples,
+estuary detection and inferred bed elevations. Review the resulting network
+when using substantially different channel sizes or resolutions.
 
 ### Inspect the generated network
 
 When local preparation generates a network, River writes `network.gpkg` in
 the run directory. Its three layers use the same projected CRS.
+River preserves this file and any user-supplied network. When it adjusts
+the internally prepared channel, the working geometry is in
+`domain/wet_channel.gpkg` with automatic masks or `wet_channel.gpkg` with
+prepared masks. A supplied `network` bypasses this adjustment.
 
 | Layer | Contents |
 | --- | --- |
