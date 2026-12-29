@@ -1323,3 +1323,133 @@ def test_river_combine_preserves_measured_artifacts(tmp_path, monkeypatch):
     # Derived products remain independently discoverable.
     assert catalog.get("river_stack").path == str(combined)
     assert catalog.get("river_fusion_state").path == str(combined_state)
+def test_native_channel_tracks_water_through_a_junction(tmp_path):
+    from globato.bathy.science.shared.prepared import run_prepared
+    from globato.bathy.science.river.science.artifact_validation import (
+        RIVER_CANONICAL_FLOW_LAYER,
+    )
+
+    work = tmp_path
+    inputs = _write_reach_inputs(work)
+    cfg = json.loads(inputs.read_text())
+    del cfg["network"]
+    y = 4745405
+    p = (325710, y)
+    a = (325105, y)
+    b = (326050, y)
+    c = (326495, y)
+    flows = gpd.GeoDataFrame(
+        dict(
+            from_node=[1, 2, 3, 5],
+            to_node=[2, 3, 4, 2],
+            levelpath_id=[100, 100, 100, 200],
+            stream_order=[2, 2, 2, 1],
+            terminal_flag=[0, 0, 1, 0],
+        ),
+        geometry=[
+            LineString([a, p]),
+            LineString([p, b]),
+            LineString([b, c]),
+            LineString([(325710, y + 185), p]),
+        ],
+        crs=cfg["working_crs"],
+    )
+    areas = gpd.GeoDataFrame(
+        dict(ftype=[460]),
+        geometry=[box(a[0] - 10, y - 12, b[0], y + 40)],
+        crs=flows.crs,
+    )
+
+    flows.to_file(work / "flows.geojson")
+    areas.to_file(work / "areas.geojson")
+    cfg.update(
+        nhd_flowlines="flows.geojson",
+        nhd_areas="areas.geojson",
+        nhd_aoi=cfg["source_aoi"],
+    )
+    inputs.write_text(json.dumps(cfg))
+    with rasterio.open(work / "river.tif", "r+") as ds:
+        mask = ds.read(1)
+        mask[36:41, 55:87] = 0
+        ds.write(mask, 1)
+    out = work / "out"
+    report = run_prepared(inputs_file=inputs, out_dir=out, cache_root=work / "cache")
+    assert report["status"] == "ready"
+    corrected = gpd.read_file(
+        out / "wet_channel.gpkg", layer=RIVER_CANONICAL_FLOW_LAYER
+    )
+    edges = corrected.set_index("from_node")
+    node = edges.geometry[1].coords[-1]
+    assert node != p
+    assert node == edges.geometry[2].coords[0] == edges.geometry[5].coords[-1]
+    assert edges.loc[3, "nhdarea_supported"]
+    assert np.allclose(edges.geometry.length, edges.length_m)
+
+
+def test_channel_route_does_not_cross_a_dry_barrier():
+    from globato.bathy.science.river.science.source_preparation.channel_geometry import (
+        _wet_path,
+    )
+
+    water = np.ones((9, 12), dtype=bool)
+    water[:, 5] = False
+    assert _wet_path(water, (3, 2), (3, 9), (5, 5)) is None
+    water[6, 5] = True
+    path = _wet_path(water, (3, 2), (3, 9), (5, 5))
+    assert water[tuple(path.T)].all()
+    assert [6, 5] in path.tolist()
+
+
+def test_channel_water_tiles_preserve_a_seam_and_an_island(
+    tmp_path, monkeypatch, caplog
+):
+    from globato.bathy.science.river.science.source_preparation import (
+        channel_geometry as channel,
+    )
+
+    with rasterio.open(
+        tmp_path / "mask.tif",
+        "w+",
+        driver="GTiff",
+        width=160,
+        height=80,
+        count=1,
+        dtype="uint8",
+        crs="EPSG:32619",
+        transform=rasterio.transform.from_origin(325000, 4745800, 10, 10),
+    ) as ds:
+        mask = np.zeros(ds.shape, dtype="uint8")
+        mask[35:45, 10:150] = 1
+        mask[38:42, 76:84] = 0
+        ds.write(mask, 1)
+        line = LineString([(325105, 4745405), (326495, 4745405)])
+        water = channel._WaterGrid(ds, ds.crs, line)
+        original, edits = channel._route(line, water)
+        assert edits
+        (area,) = water.pieces(original)
+        assert len(area.interiors) == 1
+        monkeypatch.setattr(channel, "_TILE", 16)
+        tiled, changes = channel._route(line, water)
+        assert changes == edits and tiled.equals_exact(original, 0)
+        (joined,) = water.pieces(tiled)
+        assert joined.equals(area)
+        monkeypatch.setattr(channel, "_MAX_WINDOW", 1)
+        assert channel._route(line, water)[1] == []
+        assert "exceed search budget" in caplog.text
+
+
+def test_channel_edit_rejects_crossing_an_unrelated_branch():
+    from globato.bathy.science.river.science.source_preparation.channel_geometry import (
+        _move_reaches,
+    )
+
+    # The original reach misses the branch. Only the proposed detour crosses it.
+    flows = gpd.GeoDataFrame(
+        {"from_node": [1, 3], "to_node": [2, 4]},
+        geometry=[LineString([(0, 0), (10, 0)]), LineString([(5, 1), (5, 3)])],
+        index=[10, 20],
+    )
+    detour = LineString([(0, 0), (5, 2), (10, 0)])
+    edits = [(0, 10, detour.length)]
+    assert not _move_reaches(flows, [10], detour, edits, None)
+    assert flows.geometry.at[10].length == 10

@@ -941,6 +941,12 @@ def _prepare_flowlines(
         flows["from_node"].tolist(), flows["to_node"].tolist()
     )
 
+    flows["edge_id"] = [f"edge_{index + 1:07d}" for index in range(len(flows))]
+    return station_network(flows)
+
+
+def station_network(flows: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """Derive outlet distances and directed profiles from current edge lengths."""
     # Compute one outlet and shortest-path distances per connected system.
     roots: dict[str, int] = {}
     component_node_distances: dict[str, dict[int, float]] = {}
@@ -965,7 +971,6 @@ def _prepare_flowlines(
         flows["length_km"] = flows["length_m"] / 1000.0
     if "reach_id" not in flows.columns:
         flows["reach_id"] = [f"reach_{index + 1}" for index in range(len(flows))]
-    flows["edge_id"] = [f"edge_{index + 1:07d}" for index in range(len(flows))]
     if "levelpath_id" not in flows.columns:
         flows["levelpath_id"] = flows["component_id"]
 
