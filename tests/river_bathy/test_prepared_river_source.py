@@ -1323,6 +1323,8 @@ def test_river_combine_preserves_measured_artifacts(tmp_path, monkeypatch):
     # Derived products remain independently discoverable.
     assert catalog.get("river_stack").path == str(combined)
     assert catalog.get("river_fusion_state").path == str(combined_state)
+
+
 def test_native_channel_tracks_water_through_a_junction(tmp_path):
     from globato.bathy.science.shared.prepared import run_prepared
     from globato.bathy.science.river.science.artifact_validation import (
