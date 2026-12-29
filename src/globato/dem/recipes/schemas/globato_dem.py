@@ -1,14 +1,16 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-globato.recipes.schemas.globato_build
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+globato.dem.recipes.schemas.globato_dem
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Validate resolved Globato DEM recipes before components are initialized.
 
-Works with direct MultiStack (mr-globato) and SideStack fusion (mrs-globato)
-without depending on the name of either preset. This schema receives the
-*expanded* recipe from fetchez.recipe.Recipe.compile().
+This schema checks the expanded recipe from fetchez.recipe.Recipe.compile().
+It is a guardrail for DEM build presets and user overrides, not a complete
+workflow specification. Known components are checked when present; custom
+producers and alternative artifact names are allowed. Consumers remain
+responsible for validating actual artifact availability and numerical schemas.
 """
 
 from __future__ import annotations
@@ -30,9 +32,12 @@ class GlobatoDEMSchema(BaseSchema):
 
     def run(self, config):
         errors: list[str] = []
+        # -- Expanded recipe structure -----------------------------------
+        # Validate the input shape before inspecting individual hooks.
         hooks = config.get("global_hooks", [])
         if not isinstance(hooks, list):
             return False, ["global_hooks must be a list of expanded hooks"]
+
         if any(not isinstance(hook, Mapping) for hook in hooks):
             return False, ["global_hooks must contain expanded hook mappings"]
 
@@ -40,11 +45,17 @@ class GlobatoDEMSchema(BaseSchema):
         if not isinstance(modules, list) or not modules:
             errors.append("DEM recipe must contain at least one source module")
 
+        # -- Hook instance identity --------------------------------------
+        # Explicit IDs must be unique so overrides identify one component.
         ids = [hook["id"] for hook in hooks if "id" in hook]
         for identifier, count in Counter(ids).items():
             if count > 1:
                 errors.append(f"Duplicate global hook id: {identifier!r}")
 
+        # -- Known native stages -----------------------------------------
+        # These checks currently model a single native assembly workflow.
+        # No specific producer or interpolator is mandatory. Revisit the
+        # cardinality constraints when supporting multiple independent builds.
         def stages(name):
             return [
                 (index, hook)
@@ -52,81 +63,71 @@ class GlobatoDEMSchema(BaseSchema):
                 if hook.get("name") == name
             ]
 
-        def single(name, *, required=False):
+        def single(name):
             matches = stages(name)
             if len(matches) > 1:
                 errors.append(
                     f"Expected at most one {name!r} stage; got {len(matches)}"
                 )
                 return None
-            if required and not matches:
-                errors.append(f"Missing required {name!r} stage")
             return matches[0] if matches else None
 
         direct = single("multi_stack")
         side = single("side_stack")
         combine = single("stack_combine")
-        binary = single("ms_binary_cudem", required=True)
-        stream = single("raster_stream", required=True)
-        stack_qc = single("stack_qc")
-        qc = single("fusion_consistency")
-        qc_stages = stages("fusion_consistency")
+        binary = single("ms_binary_cudem")
+        stream = single("raster_stream")
+        single("stack_qc")
+        single("fusion_consistency")
 
         fusion_provenance = single("fusion_provenance")
 
-        if direct is not None:
-            if side is not None or combine is not None:
-                errors.append(
-                    "Cannot mix direct multi_stack and side_stack/stack_combine accumulation"
-                )
-            accumulator = direct
-        elif side is not None and combine is not None:
-            if not side[0] < combine[0]:
-                errors.append("side_stack must precede stack_combine")
-            accumulator = combine
-        else:
+        # -- Native accumulation and processing order --------------------
+        # Guard the known direct and side-stack pathways against accidental
+        # mixing or reversed ordering. Other producers need not be declared.
+        accumulator = direct if direct is not None else combine
+        if direct is not None and (side is not None or combine is not None):
             errors.append(
-                "DEM must use multi_stack or side_stack followed by stack_combine"
+                "Cannot mix direct multi_stack and side_stack/stack_combine accumulation"
             )
-            accumulator = None
+        if side is not None and combine is not None and side[0] >= combine[0]:
+            errors.append("side_stack must precede stack_combine")
 
-        if side is None and (
-            qc is not None
-            or stack_qc is not None
-            or (qc_stages or fusion_provenance is not None)
-        ):
-            errors.append(
-                "fusion_consistency/stack_qc/fusion_provenance requires side_stack"
-            )
         if (
             accumulator is not None
             and stream is not None
             and not accumulator[0] < stream[0]
         ):
             errors.append("raster_stream must follow the final accumulation stage")
+
         if stream is not None and binary is not None and not stream[0] < binary[0]:
             errors.append("ms_binary_cudem must follow raster_stream")
 
-        # The first focus switches the active product to the combined multi-stack;
-        # the second makes the interpolated DEM available to downstream output hooks.
-        for target, start, stop in (
-            ("multi_stack", accumulator, stream),
-            ("ms_binary_cudem", binary, None),
-        ):
-            if start is None:
-                continue
-            matched_focus = [
-                index
+        # -- Active elevation product selection ---------------------------
+        # Native assembly leaves source entries available. Select a product
+        # before raster streaming, without requiring a particular producer
+        # or target name (measured, modeled, filtered, etc.).
+        if accumulator is not None and stream is not None:
+            selections = [
+                (index, hook)
                 for index, hook in stages("focus_sink")
-                if _args(hook).get("target") == target
-                and index > start[0]
-                and (stop is None or index < stop[0])
+                if accumulator[0] < index < stream[0]
             ]
-            if not matched_focus:
+
+            if not selections:
                 errors.append(
-                    f"Missing focus_sink targeting {target!r} after its producer"
+                    "Missing focus_sink between elevation accumulation "
+                    "and raster_stream"
                 )
 
+        for _, hook in stages("focus_sink"):
+            target = _args(hook).get("target")
+
+            if not _artifact_name(target):
+                errors.append("focus_sink.target must be a nonempty artifact name")
+
+        # -- Raster stream configuration ---------------------------------
+        # The native DEM raster-stream adapter operates at collection time.
         if stream is not None:
             stream_args = _args(stream[1])
             if stream_args.get("stream_type") != "raster":
@@ -134,92 +135,34 @@ class GlobatoDEMSchema(BaseSchema):
             if stream_args.get("stage") != "collection":
                 errors.append("raster_stream.stage must be 'collection'")
 
-        # Validate side-stack artifact edges, without requiring optional QC.
-        # A QC stage (fusion_consistency, stack_qc) reads the side-stack artifact
-        # and writes the one stack_combine reads; with both, they chain in order.
+        # -- QC artifact configuration -----------------------------------
+        # Validate names and preserve the original evidence. Do not require
+        # a linear QC chain or infer which custom hook produces an artifact;
+        # actual source availability is checked by the runtime consumer.
 
-        if side is not None and combine is not None:
-            expected_artifact = _args(side[1]).get("output_artifact", "side-stack")
-            previous_index = side[0]
-
-            if not isinstance(expected_artifact, str) or not expected_artifact:
-                errors.append("side_stack.output_artifact must be a nonempty name")
-
-            qc_stages = sorted(
-                (stage[0], name, stage[1], defaults)
-                for name, stage, defaults in (
-                    (
-                        "fusion_consistency",
-                        qc,
-                        {
-                            "source_artifact": "side-stack",
-                            "output_artifact": "qc-side-stack",
-                        },
-                    ),
-                    (
-                        "stack_qc",
-                        stack_qc,
-                        {
-                            "source_artifact": "side-stack",
-                            "output_artifact": "qc-side-stack",
-                        },
-                    ),
-                )
-                if stage is not None
-            )
-
-            for index, name, hook, defaults in qc_stages:
+        for name in ("fusion_consistency", "stack_qc"):
+            for _, hook in stages(name):
                 label = hook.get("id") or name
-                args = {**defaults, **_args(hook)}
+                args = _args(hook)
 
-                source_artifact = args["source_artifact"]
-                output_artifact = args["output_artifact"]
+                source = args.get("source_artifact", "side-stack")
+                output = args.get("output_artifact", "qc-side-stack")
 
-                if not previous_index < index < combine[0]:
-                    errors.append(
-                        f"{label}: QC must occur between side_stack "
-                        "and stack_combine in processing order"
-                    )
+                if not _artifact_name(source):
+                    errors.append(f"{label}: source_artifact must be a nonempty name")
 
-                if source_artifact != expected_artifact:
-                    errors.append(
-                        f"{label}: source_artifact {source_artifact!r} "
-                        f"does not match upstream artifact {expected_artifact!r}"
-                    )
-
-                if not isinstance(output_artifact, str) or not output_artifact:
+                if not _artifact_name(output):
                     errors.append(f"{label}: output_artifact must be a nonempty name")
-                elif output_artifact == source_artifact:
+
+                if source == output:
                     errors.append(
                         f"{label}: output_artifact must differ from source_artifact"
                     )
 
-                expected_artifact = output_artifact
-                previous_index = index
-
-            # Validate the FINAL artifact, after all QC stages.
-            combine_args = _args(combine[1])
-            if combine_args.get("source_artifact", "side-stack") != expected_artifact:
-                errors.append(
-                    "stack_combine.source_artifact must match "
-                    f"the final upstream artifact {expected_artifact!r}"
-                )
-
-            if fusion_provenance is not None:
-                provenance_args = _args(fusion_provenance[1])
-
-                if fusion_provenance[0] < combine[0]:
-                    errors.append("fusion_provenance must follow stack_combine")
-
-                if (
-                    provenance_args.get("source_artifact", "side-stack")
-                    != expected_artifact
-                ):
-                    errors.append(
-                        "fusion_provenance.source_artifact must match "
-                        f"the final fusion artifact {expected_artifact!r}"
-                    )
-
+        # -- Native grid configuration -----------------------------------
+        # Explicit resolutions must be positive. The standard side-stack
+        # and assembly stages must agree on their configured grid settings.
+        # Actual grid compatibility is checked by the elevation library.
         for stage in (direct, side, combine):
             if stage is not None:
                 resolution = _args(stage[1]).get("res")
@@ -252,18 +195,47 @@ class GlobatoDEMSchema(BaseSchema):
                             f"side_stack and stack_combine must use the same {key}"
                         )
 
+        # -- Assembly and provenance consistency -------------------------
+        # In the single-assembly workflow, provenance must follow assembly
+        # and describe the same selected source artifact, not necessarily
+        # the latest QC output. Revisit pairing for multi-assembly recipes.
+        if combine is not None and fusion_provenance is not None:
+            combine_source = _args(combine[1]).get("source_artifact", "side-stack")
+
+            provenance_source = _args(fusion_provenance[1]).get(
+                "source_artifact", "side-stack"
+            )
+
+            if fusion_provenance[0] < combine[0]:
+                errors.append("fusion_provenance must follow stack_combine")
+
+            if provenance_source != combine_source:
+                errors.append(
+                    "fusion_provenance.source_artifact must match "
+                    "stack_combine.source_artifact"
+                )
+
+        # -- Interpolation parameters ------------------------------------
+        # Validate the Binary CUDEM ladder only when that method is present.
         if binary is not None:
             errors.extend(_validate_interpolation(_args(binary[1])))
 
         return not errors, errors
 
 
+def _artifact_name(value):
+    """A nonempty artifact selector; existence is a runtime concern."""
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _args(hook):
+    """Read optional expanded hook arguments."""
     args = hook.get("args", {})
     return args if isinstance(args, Mapping) else {}
 
 
 def _positive_resolution(value):
+    """Check a configured increment using the existing increment parser."""
     try:
         resolution = float(str2inc(value))
         return resolution if math.isfinite(resolution) and resolution > 0 else None
@@ -272,6 +244,7 @@ def _positive_resolution(value):
 
 
 def _sequence(value):
+    """Accept slash-delimited settings or explicit sequences."""
     if isinstance(value, str):
         return [item.strip() for item in value.split("/")]
     if isinstance(value, (list, tuple)):
@@ -280,7 +253,9 @@ def _sequence(value):
 
 
 def _validate_interpolation(args):
+    """Check tier ordering and the associated step, weight and blend counts."""
     errors = []
+    # Resolutions define the finest-to-coarsest interpolation ladder.
     res_values = _sequence(args.get("resolutions"))
     if not res_values or any(_positive_resolution(item) is None for item in res_values):
         return ["ms_binary_cudem.resolutions must contain positive resolutions"]
@@ -291,12 +266,14 @@ def _validate_interpolation(args):
     ):
         errors.append("ms_binary_cudem.resolutions must be strictly finest-to-coarsest")
 
+    # Each transition between adjacent tiers needs one step.
     steps = args.get("steps")
     if type(steps) is not int or steps < 0 or steps != len(resolutions) - 1:
         errors.append(
             f"ms_binary_cudem.steps must equal len(resolutions) - 1 ({len(resolutions) - 1})"
         )
 
+    # One finite, nonnegative weight per transition.
     weights = _sequence(args.get("weights"))
     if weights is None or len(weights) != len(resolutions) - 1:
         errors.append(
@@ -314,6 +291,7 @@ def _validate_interpolation(args):
                 )
                 break
 
+    # One nonnegative integer blend distance per resolution tier.
     blends = _sequence(args.get("blend_dists"))
     if blends is None or len(blends) != len(resolutions):
         errors.append(

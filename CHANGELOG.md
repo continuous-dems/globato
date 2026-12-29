@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `stack_qc_review` hook: optional HTML review (before/after hillshades) of Stack QC results, written after the final DEM; recipes and `globato build` add it with fetchez's `ensure-hook` modifier.
 
 ### CHANGED
+* Generalized the `globato-dem` recipe schema to support alternative elevation producers, modeled and filtered stack selection, and custom artifact processing workflows. Retained validation of native processing order, grid settings, interpolation parameters and assembly/provenance consistency without requiring a specific DEM build method.
 * Reorganized Globato into domain-oriented subsystems: `elevation`, `dem`, `bathy`, `coast_refine`, `qc`, `raster` and `viz`, replacing the former top-level hook, module, stream and recipe organization.
 * Relocated elevation providers, point-stream readers, reader profiles, filters, fusion hooks and provenance functionality into `globato.elevation`.
 * Consolidated DEM interpolation, build recipes, presets, modifiers and product-specific bundles into `globato.dem`.
