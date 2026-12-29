@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2 - 12-29-2026]
+
 ## ADDED
 * Expanded the shared `globato.elevation` subsystem as the foundation for elevation processing, accumulation, fusion and provenance across Globato.
 * Added support for constructing a `FusionGrid` with an explicit processing CRS independently of the Region's horizontal CRS, including support for compound horizontal/vertical reference systems.
