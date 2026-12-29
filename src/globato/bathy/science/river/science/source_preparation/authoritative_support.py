@@ -157,7 +157,7 @@ def materialize_prepared_authoritative_measurements(
     measured_values = Path(measured_values).expanduser().resolve()
     measured_mask_path = (
         Path(measured_mask).expanduser().resolve()
-        if measured_mask not in (None, "")
+        if measured_mask is not None and measured_mask != ""
         else None
     )
     if not measured_values.exists():

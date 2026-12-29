@@ -11,7 +11,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 from pyproj import Transformer
-from shapely.geometry import box
+from shapely.geometry import MultiPolygon, Polygon, box
 from shapely.ops import transform as shp_transform
 
 from globato.bathy.science.river.science.artifact_validation import (
@@ -136,7 +136,7 @@ def _select_active_numerical_flows(
 
     canonical = _validated_canonical_flows(flows)
     tolerance = max(0.0, float(contact_tolerance_m))
-    footprint = box(*grid_bounds)
+    footprint: Polygon | MultiPolygon = box(*grid_bounds)
     if tolerance > 0.0:
         footprint = footprint.buffer(tolerance, cap_style="square", join_style="mitre")
     active = canonical.loc[canonical.geometry.intersects(footprint)].copy()
