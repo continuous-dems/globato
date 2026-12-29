@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2 - 12-29-2026]
+
 ## ADDED
 * Introduce verified FusionState completion checkpoints using Fetchez artifact receipts.
 * Add persistent working-state tracking, writer locking and explicit accumulator completion.
