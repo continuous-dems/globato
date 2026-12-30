@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Bump minimum Fetchez version to 0.14.5
 - Generalized the `globato-dem` recipe schema to support alternative elevation producers, modeled and filtered stack selection, and custom artifact processing workflows. Retained validation of native processing order, grid settings, interpolation parameters and assembly/provenance consistency without requiring a specific DEM build method.
 - Reorganized Globato into domain-oriented subsystems: `elevation`, `dem`, `bathy`, `coast_refine`, `qc`, `raster` and `viz`, replacing the former top-level hook, module, stream and recipe organization.
 - Relocated elevation providers, point-stream readers, reader profiles, filters, fusion hooks and provenance functionality into `globato.elevation`.
