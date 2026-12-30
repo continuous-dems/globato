@@ -7,14 +7,14 @@ import rasterio
 from rasterio.transform import from_origin
 from rasterio.windows import Window
 
-from globato.hooks.metadata.stack_provenance import (
+from globato.elevation.hooks.provenance.stack_provenance import (
     DiskStackTierState,
     MemoryStackTierState,
     StackProvenance,
 )
-from globato.hooks.transforms.point_pixels import FUSION_BAND_MAP, FUSION_BANDS
-from globato.hooks.sinks.multi_stack import MultiStackAccumulator
-
+from globato.elevation.fusion.schema import FUSION_BAND_MAP, FUSION_BANDS
+from globato.elevation.hooks.fusion.multi_stack import MultiStackAccumulator
+from globato.elevation.fusion import FusionGrid
 
 WIDTH = 4
 HEIGHT = 4
@@ -336,7 +336,7 @@ def test_stack_provenance_uses_exact_fusion_state_grid(tmp_path):
 
     try:
         # Construct points directly from the transform multi_stack actually uses.
-        gt = acc.dst_gt
+        gt = acc.pixel_binner.grid.transform.to_gdal()
 
         # Include:
         # - exact interior grid intersections,
@@ -373,9 +373,13 @@ def test_stack_provenance_uses_exact_fusion_state_grid(tmp_path):
         points = _point_chunk(xs, ys, weight=0.5)
 
         # What multi_stack says the source occupies.
-        _, stack_window, _ = acc.pixel_binner.accumulate(points)
+        # _, stack_window = acc.pixel_binner.accumulate(points)
+
+        # assert stack_window is not None
+        stack_state, stack_window = acc.pixel_binner.accumulate(points)
 
         assert stack_window is not None
+        assert stack_state is not None
 
         # Persist the numerical stack.
         acc.update(points, dataset_id="boundary-source")
@@ -396,15 +400,43 @@ def test_stack_provenance_uses_exact_fusion_state_grid(tmp_path):
 
     # It must be using exactly the transform stored on the FusionState.
     with rasterio.open(state_path) as src:
-        expected_gt = src.transform.to_gdal()
+        expected_grid = FusionGrid.from_dataset(src)
 
-    assert hook._binner.dst_gt == pytest.approx(expected_gt)
+    actual_grid = hook._binner.grid
+
+    assert actual_grid.transform == expected_grid.transform
+    assert actual_grid.width == expected_grid.width
+    assert actual_grid.height == expected_grid.height
+    assert actual_grid.crs == expected_grid.crs
+    # with rasterio.open(state_path) as src:
+    #     expected_gt = src.transform.to_gdal()
+
+    # assert hook._binner.dst_gt == pytest.approx(expected_gt)
 
     # And, most importantly, the identical point stream must generate
     # the identical source window.
-    _, provenance_window, _ = hook._binner.accumulate(points)
+    # _, provenance_window = hook._binner.accumulate(points)
+
+    provenance_state, provenance_window = hook._binner.accumulate(points)
 
     assert provenance_window == stack_window
+    assert provenance_state is not None
+
+    count_idx = FUSION_BAND_MAP["count"] - 1
+
+    np.testing.assert_array_equal(
+        provenance_state.data,
+        stack_state.data,
+    )
+
+    np.testing.assert_array_equal(
+        provenance_state.data[count_idx],
+        stack_state.data[count_idx],
+    )
+    # np.testing.assert_array_equal(
+    #     provenance_state.count,
+    #     stack_state.count,
+    # )
 
 
 def test_stack_provenance_uses_exact_multistack_grid_for_boundary_points(tmp_path):
@@ -429,7 +461,8 @@ def test_stack_provenance_uses_exact_multistack_grid_for_boundary_points(tmp_pat
     )
 
     try:
-        transform = rasterio.Affine.from_gdal(*acc.dst_gt)
+        # transform = rasterio.Affine.from_gdal(*acc.dst_gt)
+        transform = acc.pixel_binner.grid.transform
 
         # Exact interior boundaries, including one adjacent to the east side
         # of the grid. These are the kind of coordinates that exposed the
@@ -464,9 +497,13 @@ def test_stack_provenance_uses_exact_multistack_grid_for_boundary_points(tmp_pat
 
         points = _point_chunk(xs, ys)
 
-        _, stack_window, _ = acc.pixel_binner.accumulate(points)
+        # _, stack_window = acc.pixel_binner.accumulate(points)
+        stack_state, stack_window = acc.pixel_binner.accumulate(points)
 
         assert stack_window is not None
+        assert stack_state is not None
+
+        # assert stack_window is not None
 
         # Put the same points into the real FusionState so stack_provenance
         # initializes from exactly the grid multi_stack produced.
@@ -489,11 +526,31 @@ def test_stack_provenance_uses_exact_multistack_grid_for_boundary_points(tmp_pat
 
     # The provenance binner must use the persisted FusionState transform,
     # not a transform reconstructed from its bounds.
-    assert hook._binner.dst_gt == pytest.approx(fusion_gt)
+    assert hook._binner.grid.transform.to_gdal() == pytest.approx(fusion_gt)
 
-    _, provenance_window, _ = hook._binner.accumulate(points)
+    # _, provenance_window = hook._binner.accumulate(points)
+
+    # assert provenance_window == stack_window
+    provenance_state, provenance_window = hook._binner.accumulate(points)
 
     assert provenance_window == stack_window
+    assert provenance_state is not None
+
+    count_idx = FUSION_BAND_MAP["count"] - 1
+
+    np.testing.assert_array_equal(
+        provenance_state.data,
+        stack_state.data,
+    )
+
+    np.testing.assert_array_equal(
+        provenance_state.data[count_idx],
+        stack_state.data[count_idx],
+    )
+    # np.testing.assert_array_equal(
+    #     provenance_state.count,
+    #     stack_state.count,
+    # )
 
 
 @pytest.mark.parametrize("storage", ["disk", "memory"])
@@ -519,7 +576,8 @@ def test_every_stacked_pixel_has_stack_provenance(tmp_path, storage):
     )
 
     try:
-        transform = rasterio.Affine.from_gdal(*acc.dst_gt)
+        # transform = rasterio.Affine.from_gdal(*acc.dst_gt)
+        transform = acc.pixel_binner.grid.transform
 
         xs = []
         ys = []

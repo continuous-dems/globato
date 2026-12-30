@@ -13,7 +13,7 @@ import rasterio
 from pyproj import CRS
 from rasterio.windows import Window
 from fetchez.utils import str2inc
-from globato.hooks.sinks.side_stack import _resolve_grid
+from globato.elevation.hooks.fusion.side_stack import _resolve_grid
 from .native import masked_stream
 
 

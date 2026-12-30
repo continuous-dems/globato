@@ -138,7 +138,7 @@ def test_html_links_to_both_review_geotiffs(tmp_path):
 
 def test_failed_review_does_not_leave_stale_success_page(tmp_path, monkeypatch):
     import json
-    from globato.hooks.filters.stack_qc_review import StackQCReview
+    from globato.qc.hooks.stack_qc_review import StackQCReview
     import globato.qc.stack.review.visualize as visualization
 
     final = tmp_path / "normal_final.tif"

@@ -23,8 +23,9 @@ from fetchez.registry import HookRegistry
 from fetchez.utils import str2inc, parse_hook_string
 from fetchez.spatial import parse_region
 
-from globato.streams.base import GlobatoStream
 from globato.utils import make_recipe_config
+
+from globato.elevation.streams.base import GlobatoStream
 
 logger = logging.getLogger(__name__)
 

@@ -23,12 +23,13 @@ from filelock import FileLock
 
 from pyproj import CRS
 
-from globato.hooks.metadata.provenance import source_id
-from globato.hooks.sinks.side_stack import SIDESTACK_DATATYPE, SIDESTACK_HASH_TAG
-from globato.hooks.transforms.point_pixels import (
-    FUSION_BAND_MAP,
-    fusion_state_schema_errors,
+from globato.elevation.provenance.metadata import source_id
+from globato.elevation.hooks.fusion.side_stack import (
+    SIDESTACK_DATATYPE,
+    SIDESTACK_HASH_TAG,
 )
+from globato.elevation.fusion.schema import FUSION_BAND_MAP
+from globato.elevation.fusion.validation import fusion_state_schema_errors
 from . import io, processing
 from .context import WorkingSurface, cache_root_for
 from .grid import grid_offset
@@ -171,9 +172,9 @@ def collect_sources(
 
 def _code_hashes():
     here = Path(__file__).parent
-    from globato.hooks.filters import stack_qc as hook_module
-    from globato.hooks.rasters import binary_cudem
-    from globato.hooks.sinks import multi_stack
+    import globato.qc.hooks.stack_qc as hook_module
+    import globato.dem.hooks.binary_cudem as binary_cudem
+    import globato.elevation.hooks.fusion.multi_stack as multi_stack
 
     files = {
         str(p.relative_to(here)): io.sha(p)
@@ -334,8 +335,8 @@ def _write_all_accepted(jobs, workers):
 
 def write_accepted(rec, masks, target, signature, path):
     """Write one source's accepted measurements as a DEM-grid side-stack."""
-    from globato.hooks.sinks.side_stack import SIDESTACK_CACHE_VERSION
-    from globato.hooks.transforms.point_pixels import (
+    from globato.elevation.hooks.fusion.side_stack import SIDESTACK_CACHE_VERSION
+    from globato.elevation.fusion.schema import (
         FUSION_BAND_MAP,
         FUSION_BANDS,
         FUSION_STATE_VERSION,
@@ -399,8 +400,8 @@ def write_empty(source, target, root):
     Keeps the source's tags (identity, provenance) and gives it its own hash,
     so each empty source stays a distinct contribution. Sparse: no data blocks.
     """
-    from globato.hooks.sinks.side_stack import SIDESTACK_CACHE_VERSION
-    from globato.hooks.transforms.point_pixels import (
+    from globato.elevation.hooks.fusion.side_stack import SIDESTACK_CACHE_VERSION
+    from globato.elevation.fusion.schema import (
         FUSION_BANDS,
         FUSION_STATE_VERSION,
     )

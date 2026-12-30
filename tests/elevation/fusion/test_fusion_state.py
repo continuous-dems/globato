@@ -3,7 +3,7 @@ import pytest
 
 from fetchez.spatial import Region
 
-from globato.hooks.transforms.point_pixels import (
+from globato.elevation.hooks.fusion.point_pixels import (
     FUSION_BANDS,
     PointPixels,
     finalize_fusion_state,

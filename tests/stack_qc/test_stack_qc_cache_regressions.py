@@ -8,7 +8,7 @@ from collections.abc import Mapping
 
 from fetchez.spatial import Region
 from globato.build_config import build_dem_overrides
-from globato.hooks.sinks.side_stack import (
+from globato.elevation.hooks.fusion.side_stack import (
     SideStackCheck,
     SideStackGenerate,
 )

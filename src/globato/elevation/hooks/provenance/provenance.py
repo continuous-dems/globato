@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 
 """
-globato.hooks.metadata.provenance
-~~~~~~~~~~~~~~~~~~~~~~~
+globato.elevation.hooks.provenance.provenance
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Generate bitmap data mask
 
@@ -24,6 +24,7 @@ from rasterio.windows import Window
 
 from fetchez.hooks import FetchHook
 from fetchez.utils import str2bool
+
 from globato.utils import parse_increment
 from globato.elevation.fusion import FusionGrid, PointPixels
 from globato.elevation.provenance.storage import (

@@ -10,13 +10,13 @@ import pytest
 import rasterio
 from fetchez.entry import dataset_id
 from fetchez.spatial import Region
-from globato.hooks.sinks.side_stack import (
+from globato.elevation.hooks.fusion.side_stack import (
     SideStackGenerate,
     SideStackCheck,
     _resolve_grid,
     sidestack_cache_key,
 )
-from globato.hooks.transforms.point_pixels import FUSION_BANDS, FUSION_STATE_VERSION
+from globato.elevation.fusion.schema import FUSION_BANDS, FUSION_STATE_VERSION
 
 
 def source(tmp_path, *, z=10, weight=2, chunks=2):
@@ -27,9 +27,19 @@ def source(tmp_path, *, z=10, weight=2, chunks=2):
         [(0.5, 1.5, z, weight, 0.1)],
         dtype=[(key, "f8") for key in ("x", "y", "z", "w", "u")],
     )
+    region = Region(0, 2, 0, 2)
+    region.srs = "EPSG:4326"
+
     module = SimpleNamespace(
-        name="local", region=Region(0, 2, 0, 2), weight=weight, uncertainty=0, hooks=[]
+        name="local",
+        region=region,
+        weight=weight,
+        uncertainty=0,
+        hooks=[],
     )
+    # module = SimpleNamespace(
+    #     name="local", region=Region(0, 2, 0, 2), weight=weight, uncertainty=0, hooks=[]
+    # )
     entry = dict(
         url=asset.as_uri(),
         dst_fn=str(asset),
@@ -173,7 +183,7 @@ def test_native_sink_rejects_crs_relabelling_and_fresh_cache_binding(tmp_path):
 
 
 def test_identity_does_not_silently_alias_deep_or_cyclic_hook_settings(tmp_path):
-    from globato.hooks.sinks.side_stack import source_processing_identity
+    from globato.elevation.hooks.fusion.side_stack import source_processing_identity
 
     pair = source(tmp_path)
     nested = []
@@ -184,8 +194,8 @@ def test_identity_does_not_silently_alias_deep_or_cyclic_hook_settings(tmp_path)
 
 
 def test_raster_hook_runtime_module_does_not_change_source_identity(tmp_path):
-    from globato.hooks.rasters.flats import RasterFlats
-    from globato.hooks.sinks.side_stack import source_processing_identity
+    from globato.raster.hooks.flats import RasterFlats
+    from globato.elevation.hooks.fusion.side_stack import source_processing_identity
 
     mod, entry = source(tmp_path)
     hook = RasterFlats(stage="file", size_threshold=5)
@@ -207,7 +217,7 @@ def completed_pair(tmp_path, **kwargs):
 
 
 def test_native_collection_selects_exact_url_alias_once_and_keeps_lineage(tmp_path):
-    from globato.hooks.sinks.side_stack import unique_source_contributions
+    from globato.elevation.hooks.fusion.side_stack import unique_source_contributions
 
     a = completed_pair(tmp_path)
     b = completed_pair(tmp_path)
@@ -224,7 +234,7 @@ def test_native_collection_selects_exact_url_alias_once_and_keeps_lineage(tmp_pa
 
 @pytest.mark.parametrize("selector", ["weight", "class", "partition"])
 def test_distinct_native_processing_selectors_are_never_merged(tmp_path, selector):
-    from globato.hooks.sinks.side_stack import unique_source_contributions
+    from globato.elevation.hooks.fusion.side_stack import unique_source_contributions
 
     a = source(tmp_path)
     b = source(tmp_path, weight=3 if selector == "weight" else 2)
@@ -240,7 +250,7 @@ def test_distinct_native_processing_selectors_are_never_merged(tmp_path, selecto
 
 
 def test_same_processing_identity_with_conflicting_statistics_fails(tmp_path):
-    from globato.hooks.sinks.side_stack import unique_source_contributions
+    from globato.elevation.hooks.fusion.side_stack import unique_source_contributions
 
     a = completed_pair(tmp_path, z=10)
     b = completed_pair(tmp_path, z=20)
@@ -249,7 +259,7 @@ def test_same_processing_identity_with_conflicting_statistics_fails(tmp_path):
 
 
 def test_duplicate_without_completed_native_receipt_fails(tmp_path):
-    from globato.hooks.sinks.side_stack import unique_source_contributions
+    from globato.elevation.hooks.fusion.side_stack import unique_source_contributions
 
     a = completed_pair(tmp_path)
     b = completed_pair(tmp_path)

@@ -15,12 +15,12 @@ from fetchez.hooks.focus import FocusSink
 from fetchez.modules import FetchModule
 from fetchez.spatial import Region
 
-from globato.hooks.filters.stack_qc import StackQC, StackQCGrid
-from globato.hooks.filters.stack_qc_review import StackQCReview
-from globato.hooks.rasters.binary_cudem import BinaryCudemStepDown
-from globato.hooks.sinks.multi_stack import MultiStackHook
-from globato.hooks.sinks.side_stack import SideStackCheck, SideStackGenerate
-from globato.hooks.tools.stack_combine import StackCombine
+from globato.qc.hooks.stack_qc import StackQC, StackQCGrid
+from globato.qc.hooks.stack_qc_review import StackQCReview
+from globato.dem.hooks.binary_cudem import BinaryCudemStepDown
+from globato.elevation.hooks.fusion.multi_stack import MultiStackHook
+from globato.elevation.hooks.fusion.side_stack import SideStackCheck, SideStackGenerate
+from globato.elevation.hooks.fusion.stack_combine import StackCombine
 from globato.qc.stack import geometry, io
 from globato.qc.stack.settings import Settings
 
@@ -359,6 +359,7 @@ def test_finer_qc_grid_filters_then_delivers_on_the_dem_grid(tmp_path, monkeypat
     with rasterio.open(item["mask"]) as mask:
         assert mask.res == (3.0, 3.0)  # filtered on the QC grid
     artifacts = out[0][1]["artifacts"]
+    print(artifacts)
     assert "side-stack" not in artifacts  # side_stack left mbdb alone
     with rasterio.open(artifacts["stack-qc-grid"]) as original:
         assert original.res == (3.0, 3.0)  # the QC grid
@@ -582,9 +583,10 @@ def test_native_stack_qc_publishes_empty_sources_for_strict_assembly(
     unfiltered.write_text("350004.5 3749995.5 -100\n")
     empty_target = tmp_path / "empty-target.xyz"
     empty_ref = tmp_path / "empty-reference.xyz"
-    for path in (empty_target, empty_ref):
-        path.write_text("351000 3749998.5 -100\n")
-
+    # for path in (empty_target, empty_ref):
+    #     path.write_text("351000 3749998.5 -100\n")
+    empty_target.write_text("351000 3749998.5 -100\n")
+    empty_ref.write_text("351003 3749998.5 -100\n")
     grid = dict(res="9" if fine else "3", crs="EPSG:32611")
     strategy = "mean" if fine else "mixed"
     selectors = dict(modules="target", add_ref_modules="reference")

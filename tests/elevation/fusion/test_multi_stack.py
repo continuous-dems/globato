@@ -4,8 +4,11 @@ import numpy as np
 import pytest
 from rasterio.windows import Window
 
-from globato.hooks.sinks.multi_stack import MultiStackAccumulator, StackUpdate
-from globato.hooks.transforms.point_pixels import FUSION_BAND_MAP, FUSION_BANDS
+from globato.elevation.hooks.fusion.multi_stack import (
+    MultiStackAccumulator,
+    StackUpdate,
+)
+from globato.elevation.hooks.fusion.point_pixels import FUSION_BAND_MAP, FUSION_BANDS
 
 
 def _state(shape=(1, 1), *, z=0.0, count=0.0, weight=0.0):
@@ -144,7 +147,10 @@ def test_fusion_state_persists_reducer_contract_metadata(tmp_path):
 
 def test_independent_accumulator_keeps_hook_lifecycle_and_native_stack_tags(tmp_path):
     import rasterio
-    from globato.hooks.sinks.multi_stack import MultiStackHook, MULTISTACK_BANDS
+    from globato.elevation.hooks.fusion.multi_stack import (
+        MultiStackHook,
+        MULTISTACK_BANDS,
+    )
 
     hook = MultiStackHook(
         res="1",

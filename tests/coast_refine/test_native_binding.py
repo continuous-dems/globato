@@ -3,7 +3,7 @@
 import pytest
 import rasterio
 from globato.coast_refine.source_grid_binding import bind_source_grid
-from globato.hooks.sinks.coast_mask_side_stack import CoastMaskSideStack
+from globato.coast_refine.hooks.coast_mask_side_stack import CoastMaskSideStack
 from types import SimpleNamespace
 import numpy as np
 from fetchez.spatial import Region

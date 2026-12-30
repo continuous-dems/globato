@@ -1,4 +1,4 @@
-from globato.streams.readers.bag import identify_unregistered_vertical
+from globato.elevation.streams.readers.bag import identify_unregistered_vertical
 
 # CRS of NOS BAGs as rasterio reports them (H11951_MB_8m_MLLW_4of5,
 # D00228_MB_VR_MLLW and H11951_MB_1m_MLLW_1of5).

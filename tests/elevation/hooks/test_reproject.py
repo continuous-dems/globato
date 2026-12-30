@@ -3,7 +3,7 @@ import pytest
 
 from fetchez.spatial import Region
 
-from globato.hooks.transforms.reproject import StreamReproject
+from globato.elevation.hooks.filters.reproject import StreamReproject
 
 
 POINT_DTYPE = [("x", "f8"), ("y", "f8"), ("z", "f8")]

@@ -1,7 +1,7 @@
 """Processing margins extend the native modifier without changing delivery."""
 
 import pytest
-from globato.recipes.modifiers.buffer_and_cut import RegionBufferModifier
+from globato.dem.recipes.modifiers.buffer_and_cut import RegionBufferModifier
 
 
 def recipe():

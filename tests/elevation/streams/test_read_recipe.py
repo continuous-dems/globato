@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from fetchez.recipe import Recipe
 from globato.api import read
-from globato.streams.base import GlobatoStream, GlobatoRasterStream
+from globato.elevation.streams.base import GlobatoStream, GlobatoRasterStream
 
 
 def _capture_compilations(monkeypatch):

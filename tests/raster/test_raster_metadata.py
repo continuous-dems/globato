@@ -5,11 +5,11 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from globato.hooks.metadata.metadata import RasterMetadataHook
-from globato.hooks.rasters.base import RasterCOG, carry_metadata
-from globato.hooks.rasters.crop import RasterCrop
-from globato.hooks.rasters.cut import RasterCut
-from globato.hooks.viz.geohillshade import GeoHillshade
+from globato.elevation.hooks.provenance.metadata import RasterMetadataHook
+from globato.raster.hooks.base import RasterCOG, carry_metadata
+from globato.raster.hooks.crop import RasterCrop
+from globato.raster.hooks.cut import RasterCut
+from globato.viz.perspecto.hooks.geohillshade import GeoHillshade
 
 SIZE = 700
 TAGS = {"Project": "Coastal Relief Model", "Version": "6", "Author": "NCEI"}

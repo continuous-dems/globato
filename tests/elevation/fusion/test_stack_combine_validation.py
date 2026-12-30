@@ -1,7 +1,4 @@
-"""Additional regressions for stack_combine FusionState validation.
-
-Place beside the existing test_stack_combine.py tests.
-"""
+"""Additional regressions for stack_combine FusionState validation."""
 
 from types import SimpleNamespace
 
@@ -11,10 +8,14 @@ import rasterio
 from fetchez.spatial import Region
 from rasterio.transform import from_origin
 
-from globato.hooks.filters.stack_qc import StackQC
-from globato.hooks.metadata.fusion_provenance import FusionProvenance
-from globato.hooks.tools.stack_combine import StackCombine
-from globato.hooks.transforms.point_pixels import FUSION_BANDS, FUSION_STATE_VERSION
+from globato.qc.hooks.stack_qc import StackQC
+from globato.elevation.hooks.provenance.fusion_provenance import FusionProvenance
+from globato.elevation.hooks.fusion.stack_combine import StackCombine
+from globato.elevation.fusion import FusionGrid
+from globato.elevation.fusion.schema import (
+    FUSION_BANDS,
+    FUSION_STATE_VERSION,
+)
 
 
 def _write(path, *, cache_hash=None, version=None, shifted=False, count=1):
@@ -48,7 +49,12 @@ def _write(path, *, cache_hash=None, version=None, shifted=False, count=1):
 
 def _accumulator():
     return SimpleNamespace(
-        xcount=2, ycount=2, transform=from_origin(0, 2, 1, 1), crs="EPSG:4326"
+        grid=FusionGrid(
+            width=2,
+            height=2,
+            transform=from_origin(0, 2, 1, 1),
+            crs="EPSG:4326",
+        )
     )
 
 
@@ -70,7 +76,7 @@ def test_qc_fusion_artifact_can_lack_original_cache_hash(tmp_path):
     "variant, expected",
     [
         ("version", "FusionState version"),
-        ("grid", "geotransform"),
+        ("grid", "Invalid FusionState"),
     ],
 )
 def test_scientific_incompatibility_still_rejected(tmp_path, variant, expected):
@@ -171,5 +177,5 @@ def test_stack_qc_publishes_verified_empty_grid(tmp_path):
     # A published output still goes through full input/grid validation.
     entry["artifacts"]["accepted"] = str(tmp_path / "shifted.tif")
     _write(entry["artifacts"]["accepted"], shifted=True)
-    with pytest.raises(ValueError, match="geotransform mismatch"):
+    with pytest.raises(ValueError, match="Incompatible FusionState"):
         combine.run(entries)

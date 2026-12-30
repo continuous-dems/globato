@@ -20,7 +20,7 @@ from .selection import centre_selection, horizontal_crs
 def _schema(expected):
     if expected is not None:
         return tuple(expected)
-    from globato.hooks.transforms.point_pixels import FUSION_BANDS
+    from globato.elevation.fusion.schema import FUSION_BANDS
 
     return tuple(FUSION_BANDS)
 

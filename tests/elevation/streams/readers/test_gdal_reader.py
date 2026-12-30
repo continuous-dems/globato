@@ -10,7 +10,7 @@ import pytest
 from fetchez.spatial import Region
 from pyproj import Transformer
 
-from globato.streams.readers.gdal_proc import GDALReader
+from globato.elevation.streams.readers.gdal_proc import GDALReader
 
 
 def _reader(region, file_srs):

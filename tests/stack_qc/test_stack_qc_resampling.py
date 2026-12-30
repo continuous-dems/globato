@@ -13,10 +13,10 @@ from globato.qc.stack.resampling import (
     output_grid,
     qc_grid,
 )
-from globato.hooks.filters.stack_qc import StackQC
-from globato.hooks.sinks.multi_stack import MultiStackHook
-from globato.hooks.rasters.binary_cudem import BinaryCudemStepDown
-from globato.hooks.transforms.point_pixels import FUSION_BANDS
+from globato.qc.hooks.stack_qc import StackQC
+from globato.elevation.hooks.fusion.multi_stack import MultiStackHook
+from globato.dem.hooks.binary_cudem import BinaryCudemStepDown
+from globato.elevation.hooks.fusion.point_pixels import FUSION_BANDS
 from fetchez.spatial import Region
 
 
@@ -326,16 +326,51 @@ def test_projected_nesting_uses_native_linear_units():
 
 @pytest.mark.parametrize("value", [10, 30, "10", "30"])
 def test_native_owners_preserve_numeric_increments_ending_in_zero(value):
-    from globato.hooks.transforms.point_pixels import Point2PixelStream
-    from globato.hooks.sinks.side_stack import _resolve_grid
+    from globato.elevation.hooks.fusion.point_pixels import Point2PixelStream
+    from globato.elevation.hooks.fusion.side_stack import _resolve_grid
+    from globato.elevation.fusion import FusionGrid
 
-    region = Region(350000, 350300, 3749700, 3750000, srs="EPSG:32611")
+    crs = "EPSG:32611"
+    region = Region(
+        350000,
+        350300,
+        3749700,
+        3750000,
+        srs=crs,
+    )
     expected = float(value)
+
+    # Point stream: validate the resolved output grid rather
+    # than the unresolved hook configuration.
     points = Point2PixelStream(x_inc=value, y_inc=value)
-    assert points.x_inc == points.y_inc == expected
-    grid = _resolve_grid(region, value, "EPSG:32611")
+
+    stream = points._stream_wrapper(
+        iter(()),
+        entry={"src_srs": crs},
+        region=region,
+    )
+
+    try:
+        point_grid = FusionGrid.from_profile(next(stream))
+    finally:
+        stream.close()
+
+    assert point_grid.resolution == (expected, expected)
+    assert point_grid.shape == (
+        int(300 / expected),
+        int(300 / expected),
+    )
+
+    # Side-stack: verify that caching and accumulation use
+    # the same resolved grid as the standalone point stream.
+    grid = _resolve_grid(region, value, crs)
+
     assert grid["resolution"] == [expected, expected]
+    assert FusionGrid.from_dict(grid) == point_grid
+
+    # Interpolation: preserve the original ladder regression.
     interp = BinaryCudemStepDown(resolutions=f"{value}/{expected * 3}")
+
     assert interp.resolutions == [expected, expected * 3]
 
 

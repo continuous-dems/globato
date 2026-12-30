@@ -5,11 +5,11 @@ import numpy as np
 import pytest
 import rasterio
 from fetchez.spatial import Region
-from globato.hooks.sinks.side_stack import (
+from globato.elevation.hooks.fusion.side_stack import (
     SIDESTACK_CACHE_VERSION,
     SideStackGenerate,
 )
-from globato.hooks.transforms.point_pixels import Point2PixelStream
+from globato.elevation.hooks.fusion.point_pixels import Point2PixelStream
 
 
 def native_points(z):
@@ -150,7 +150,7 @@ def test_publishing_same_source_identity_does_not_replace_a_valid_cache(tmp_path
 
 
 def test_first_download_identity_is_reusable_on_the_next_lookup(tmp_path):
-    from globato.hooks.sinks.side_stack import SideStackCheck
+    from globato.elevation.hooks.fusion.side_stack import SideStackCheck
 
     region = Region(350000, 350012, 3749988, 3750000, srs="EPSG:32611")
     module = SimpleNamespace(

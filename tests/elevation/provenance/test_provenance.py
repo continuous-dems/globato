@@ -6,7 +6,7 @@ import numpy as np
 import rasterio
 from rasterio.windows import Window
 
-from globato.hooks.metadata.provenance import MaskSet
+from globato.elevation.hooks.provenance.provenance import MaskSet
 from fetchez.spatial import Region
 
 
@@ -223,7 +223,10 @@ def test_grouped_vector_output_is_independent_of_registration_order(tmp_path):
 @pytest.mark.parametrize("consumer", ["provenance", "source_masks"])
 def test_fusion_coverage_retains_stream_and_horizontal_compound_crs(tmp_path, consumer):
     from types import SimpleNamespace
-    from globato.hooks.metadata.provenance import ProvenanceHook, SourceMasks
+    from globato.elevation.hooks.provenance.provenance import (
+        ProvenanceHook,
+        SourceMasks,
+    )
     from rasterio.transform import from_origin
 
     region = Region(-118, -118 + 4 / 3600, 34 - 4 / 3600, 34, srs="EPSG:4269")
@@ -265,7 +268,7 @@ def test_fusion_coverage_retains_stream_and_horizontal_compound_crs(tmp_path, co
 
 
 def test_fusion_coverage_refuses_misaligned_grid_and_invalid_counts():
-    from globato.hooks.metadata.provenance import fusion_coverage
+    from globato.elevation.hooks.provenance.provenance import fusion_coverage
     from rasterio.transform import from_origin
 
     profile = dict(
@@ -287,7 +290,7 @@ def test_fusion_coverage_refuses_misaligned_grid_and_invalid_counts():
 
 
 def test_module_coverage_empty_teardown_is_valid(tmp_path):
-    from globato.hooks.metadata.provenance import ProvenanceHook
+    from globato.elevation.hooks.provenance.provenance import ProvenanceHook
 
     hook = ProvenanceHook(res=3, output=str(tmp_path / "empty.tif"))
     hook._init_raster(Region(0, 12, 0, 12))
@@ -298,7 +301,10 @@ def test_module_coverage_empty_teardown_is_valid(tmp_path):
 
 @pytest.mark.parametrize("value", [10, 30, "10", "30"])
 def test_numeric_coverage_resolutions_retain_final_zero(value):
-    from globato.hooks.metadata.provenance import ProvenanceHook, SourceMasks
+    from globato.elevation.hooks.provenance.provenance import (
+        ProvenanceHook,
+        SourceMasks,
+    )
 
     assert ProvenanceHook(res=value).res == float(value)
     assert SourceMasks(res=value).res == float(value)

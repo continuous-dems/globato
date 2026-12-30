@@ -8,13 +8,16 @@ import pytest
 import rasterio
 from fetchez.spatial import Region
 from fetchez.core import HookExecutionError
-from globato.hooks.filters.stack_qc import (
+from globato.qc.hooks.stack_qc import (
     _selected,
     _known_instance_ids,
     _validate_recipe_selectors,
 )
-from globato.hooks.metadata.provenance import ProvenanceHook, source_tags
-from globato.hooks.transforms.point_pixels import FUSION_BANDS, FUSION_STATE_VERSION
+from globato.elevation.hooks.provenance.provenance import ProvenanceHook, source_tags
+from globato.elevation.hooks.fusion.point_pixels import (
+    FUSION_BANDS,
+    FUSION_STATE_VERSION,
+)
 
 
 def owner(name, identity, **attrs):
@@ -220,8 +223,8 @@ def test_identical_recipe_entries_select_distinct_qc_roles_but_reject_duplicate_
     from fetchez.recipe import Recipe
     from fetchez.core import run_fetchez
     from test_stack_qc_hook import FixtureMB, points, INTERPOLATION
-    from globato.hooks.filters.stack_qc import StackQC, StackQCGrid
-    from globato.hooks.sinks.side_stack import SideStackGenerate
+    from globato.qc.hooks.stack_qc import StackQC, StackQCGrid
+    from globato.elevation.hooks.fusion.side_stack import SideStackGenerate
 
     monkeypatch.chdir(tmp_path)
     region = Region(350000, 350192, 3749808, 3750000, srs="EPSG:32611")
@@ -290,9 +293,9 @@ def test_dav_class_branches_reuse_native_contribution_identity(tmp_path, monkeyp
     from fetchez.core import run_fetchez
     from fetchez.entry import dataset_id
     from test_stack_qc_hook import FixtureMB, INTERPOLATION
-    from globato.hooks.filters.dropclass import DropClass
-    from globato.hooks.filters.stack_qc import StackQC, StackQCGrid
-    from globato.hooks.sinks.side_stack import SideStackGenerate
+    from globato.elevation.hooks.filters.dropclass import DropClass
+    from globato.qc.hooks.stack_qc import StackQC, StackQCGrid
+    from globato.elevation.hooks.fusion.side_stack import SideStackGenerate
     from globato.qc.stack import io
 
     monkeypatch.chdir(tmp_path)
@@ -404,7 +407,7 @@ def test_dav_class_branches_reuse_native_contribution_identity(tmp_path, monkeyp
 def test_unknown_recipe_labels_fail_before_streams_are_consumed(hook_type, selector):
     """Recipe-wide validation uses context.plan, not private module attributes."""
     from fetchez.core import FetchContext
-    from globato.hooks.filters.stack_qc import StackQC, StackQCGrid
+    from globato.qc.hooks.stack_qc import StackQC, StackQCGrid
 
     mod = owner("nos_hydro", "config", datatype="xyz", instance_id="xyz")
     plan = SimpleNamespace(
@@ -459,7 +462,7 @@ def test_direct_hook_execution_without_recipe_plan_uses_entry_owner_ids(
 ):
     """Direct run_fetchez-style hooks have a context but no compiled plan."""
     from fetchez.core import FetchContext
-    from globato.hooks.filters.stack_qc import StackQC, StackQCGrid
+    from globato.qc.hooks.stack_qc import StackQC, StackQCGrid
 
     mod = owner("nos_hydro", "config", instance_id="xyz")
     hook_class = StackQC if hook_type == "stack_qc" else StackQCGrid
@@ -526,7 +529,7 @@ def test_generic_catalog_keeps_entry_labels_and_measured_pass_semantics():
 
 
 def test_source_masks_reuse_contribution_id_for_same_file_views(tmp_path):
-    from globato.hooks.metadata.provenance import SourceMasks
+    from globato.elevation.hooks.provenance.provenance import SourceMasks
 
     mods = [
         owner("dav", "same", instance_id="ground", survey_id=4912),

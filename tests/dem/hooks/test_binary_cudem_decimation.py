@@ -5,7 +5,7 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from globato.hooks.rasters.binary_cudem import BinaryCudemStepDown
+from globato.dem.hooks.binary_cudem import BinaryCudemStepDown
 
 
 FINE_RES = 1 / 3600

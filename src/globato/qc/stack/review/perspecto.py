@@ -30,7 +30,7 @@ def reference_limits(reference):
 
 def colored_hillshade(source, destination, *, color_limits):
     """Reuse the actual Perspecto hillshade implementation, rather than fork it."""
-    from globato.hooks.viz.geohillshade import GeoHillshade
+    from globato.viz.perspecto.hooks.geohillshade import GeoHillshade
 
     source, destination = Path(source), Path(destination)
     if not source.is_file():

@@ -18,6 +18,32 @@ from globato.qc.stack.settings import Settings, restoration_policy
 from globato.qc.stack.io import sha, fingerprint, grid, read
 from globato.qc.stack.native import masked_stream
 from globato.qc.stack.grid import grid_offset
+from globato.elevation.fusion.schema import (
+    FUSION_BANDS,
+    FUSION_STATE_DATATYPE,
+    FUSION_STATE_VERSION,
+)
+
+
+def put_state(path, data, transform):
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        width=data.shape[2],
+        height=data.shape[1],
+        count=len(FUSION_BANDS),
+        dtype="float64",
+        nodata=None,
+        crs="EPSG:32611",
+        transform=transform,
+    ) as dst:
+        dst.write(data.astype("float64"))
+        dst.descriptions = tuple(FUSION_BANDS)
+        dst.update_tags(
+            GLOBATO_DATATYPE=FUSION_STATE_DATATYPE,
+            GLOBATO_FUSION_VERSION=str(FUSION_STATE_VERSION),
+        )
 
 
 def put(path, z, tf):
@@ -44,11 +70,16 @@ def pool(tmp_path, z, groups=1):
     put(base, z, tf)
     records = []
     for i in range(groups):
-        b = np.ones((7, *z.shape), "float32")
+        b = np.ones((7, *z.shape), dtype="float64")
         b[0] = z
-        b[3] = z * z
+        b[3] = z.astype("float64") ** 2
+
+        # Missing observations have no sufficient statistics.
+        b[:, ~np.isfinite(z)] = 0
+
         p = tmp_path / f"s{i}.tif"
-        put(p, b, tf)
+        put_state(p, b, tf)
+
         with rasterio.open(p) as ds:
             g = grid(ds)
         records.append(

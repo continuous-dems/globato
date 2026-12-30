@@ -8,8 +8,11 @@ import rasterio
 from rasterio.transform import from_origin
 
 from fetchez.spatial import Region
-from globato.hooks.tools.stack_combine import StackCombine
-from globato.hooks.transforms.point_pixels import FUSION_BANDS, FUSION_STATE_VERSION
+from globato.elevation.hooks.fusion.stack_combine import StackCombine
+from globato.elevation.hooks.fusion.point_pixels import (
+    FUSION_BANDS,
+    FUSION_STATE_VERSION,
+)
 
 
 def _make_side_stack(path, z_sum, *, version=FUSION_STATE_VERSION, transform=None):
@@ -134,5 +137,5 @@ def test_priority_strategies_use_existing_reducer(tmp_path, strategy):
 def test_grid_mismatch_is_rejected(tmp_path):
     a = tmp_path / "wrong-grid.tif"
     _make_side_stack(a, 10, transform=from_origin(0.5, 2, 1, 1))
-    with pytest.raises(ValueError, match="geotransform"):
+    with pytest.raises(ValueError, match="Incompatible FusionState"):
         StackCombine(res="1", output=str(tmp_path / "out.tif")).run(_entries(a))

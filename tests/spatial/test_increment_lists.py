@@ -3,9 +3,9 @@
 import pytest
 from fetchez.spatial import Region
 
-from globato.hooks.rasters.binary_cudem import BinaryCudemStepDown
-from globato.hooks.rasters.cudem import CudemStepDown
-from globato.hooks.sinks.simple_stack import SimpleStack
+from globato.dem.hooks.binary_cudem import BinaryCudemStepDown
+from globato.dem.hooks.cudem import CudemStepDown
+from globato.elevation.hooks.fusion.simple_stack import SimpleStack
 
 ARCSEC = 1 / 3600
 

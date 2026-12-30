@@ -11,15 +11,116 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from types import SimpleNamespace
+import shutil
+from pathlib import Path
+
 import numpy as np
 import rasterio
 from affine import Affine
 from rasterio.crs import CRS
 from rasterio.windows import Window
+
+from globato.elevation.fusion import (
+    FusionState,
+    FusionStore,
+    finalize,
+)
+from globato.elevation.fusion.reduction import FusionReduction
+
 from .grid import grid_offset
 from .sources import SourcePool
 
+
 logger = logging.getLogger(__name__)
+
+
+class WorkingState:
+    """Private, reconstructable FusionState used by Stack QC.
+
+    A previous state can seed a new working raster. This is block
+    reconstruction, not resumable point accumulation.
+
+    Completion is managed by WorkingSurface's QC receipt.
+    """
+
+    def __init__(
+        self,
+        grid,
+        state,
+        output,
+        *,
+        strategy="mean",
+        weight_threshold="1",
+        previous_state=None,
+        sparse_state=True,
+        compress_state=False,
+    ):
+        self.grid = grid
+        self.state_fn = str(state)
+        self.output_fn = str(output)
+        self.sparse_state = sparse_state
+        self.seeded = previous_state is not None
+
+        self.reduction = FusionReduction(
+            strategy=strategy,
+            weight_threshold=weight_threshold,
+        )
+
+        state = Path(state)
+
+        if state.exists():
+            raise FileExistsError(state)
+
+        if self.seeded:
+            # Validate the source before creating a writable copy.
+            with FusionStore.open(previous_state, grid=grid):
+                pass
+
+            shutil.copyfile(previous_state, state)
+
+            self.store = FusionStore.open(
+                state,
+                mode="r+",
+                grid=grid,
+            )
+        else:
+            self.store = FusionStore.create(
+                state,
+                grid,
+                sparse=sparse_state,
+                compress="lzw" if compress_state else None,
+            )
+
+    @property
+    def dataset(self):
+        return self.store.dataset
+
+    def reduce_state(self, current, incoming):
+        return self.reduction.reduce(current, incoming)
+
+    def write(self, data, window):
+        self.store.write(FusionState(data), window)
+
+    def finalize(self, statistics=False):
+        self.close()
+
+        return str(
+            finalize(
+                self.state_fn,
+                self.output_fn,
+                statistics=statistics,
+            )
+        )
+
+    def close(self):
+        if not self.store.dataset.closed:
+            self.store.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
 
 def written_blocks(path):
@@ -211,7 +312,8 @@ def rebuild(
         # the GIL and four threads are slower than one.
         workers = 1
     dst = accumulator.dataset
-    sparse = getattr(accumulator, "sparse_state", False) and not accumulator.resume
+    # sparse = getattr(accumulator, "sparse_state", False) and not accumulator.resume
+    sparse = getattr(accumulator, "sparse_state", False) and not incremental
     inventory = dict(
         grid=dict(shape=[dst.height, dst.width]), sources=records, store=store
     )
@@ -338,7 +440,12 @@ def rebuild(
                 # An incremental target already holds unchanged blocks, and a
                 # sparse state reads unwritten blocks as zero; skip those writes.
                 if data is not None and not (sparse and not np.any(data)):
-                    dst.write(data, window=window)
+                    if isinstance(accumulator, WorkingState):
+                        accumulator.write(data, window)
+                    else:
+                        dst.write(data, window=window)
+                        # dst.write(data, window=window)
+                        # accumulator.write(data, window)
                 if time.monotonic() - last_report >= 10 or number == len(windows):
                     logger.info(
                         "QC stack blocks: %d/%d; rebuilt=%d; changed=%d; source reads=%d",

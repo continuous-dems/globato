@@ -1,8 +1,9 @@
 import numpy as np
 import rasterio
+import pytest
 
-from globato.hooks.sinks.multi_stack import MultiStackAccumulator
-from globato.hooks.transforms.point_pixels import FUSION_BANDS
+from globato.elevation.hooks.fusion.multi_stack import MultiStackAccumulator
+from globato.elevation.fusion.schema import FUSION_BANDS
 
 
 POINT_DTYPE = [
@@ -71,7 +72,7 @@ def test_update_points_equals_update_state(tmp_path):
 
     direct.update(points)
 
-    state, window_tuple, _ = state_acc.pixel_binner.accumulate(points)
+    state, window_tuple = state_acc.pixel_binner.accumulate(points)
 
     from rasterio.windows import Window
 
@@ -90,7 +91,7 @@ def test_update_points_equals_update_state(tmp_path):
 
 
 def test_resume_matches_single_run(tmp_path):
-    """Persistent state resumed across processes must equal one continuous run."""
+    """Resuming a completed checkpoint must equal continuous accumulation."""
 
     points_a = make_points(
         [
@@ -106,43 +107,123 @@ def test_resume_matches_single_run(tmp_path):
         ]
     )
 
+    # Continuous accumulation.
     continuous = make_accumulator(tmp_path, "continuous")
-    continuous.update(points_a)
-    continuous.update(points_b)
-    continuous.close()
+    try:
+        continuous.update(points_a, dataset_id="source-a")
+        continuous.mark_registered("source-a")
+
+        continuous.update(points_b, dataset_id="source-b")
+        continuous.mark_registered("source-b")
+
+        continuous.record_stream_lineage()
+        continuous.seal_checkpoint()
+    finally:
+        continuous.close()
+
     expected = read_state(continuous)
 
-    state_fn = tmp_path / "resumed.fusion.tif"
+    # First completed execution.
+    first = make_accumulator(tmp_path, "resumed")
+    try:
+        first.update(points_a, dataset_id="source-a")
+        first.mark_registered("source-a")
 
-    first = MultiStackAccumulator(
-        region=[0.0, 2.0, 0.0, 1.0],
-        x_inc=1.0,
-        y_inc=1.0,
-        output_fn=str(tmp_path / "resumed.tif"),
-        state_fn=str(state_fn),
-        strategy="mean",
-        resume=False,
-    )
-    first.update(points_a)
-    first.close()
+        first.record_stream_lineage()
+        first.seal_checkpoint()
+    finally:
+        first.close()
 
-    second = MultiStackAccumulator(
-        region=[0.0, 2.0, 0.0, 1.0],
-        x_inc=1.0,
-        y_inc=1.0,
-        output_fn=str(tmp_path / "resumed.tif"),
-        state_fn=str(state_fn),
-        strategy="mean",
-        resume=True,
-    )
-    second.update(points_b)
-    second.close()
+    # Resume from the completed checkpoint.
+    second = make_accumulator(tmp_path, "resumed", resume=True)
+    try:
+        second.update(points_b, dataset_id="source-b")
+        second.mark_registered("source-b")
+
+        second.record_stream_lineage()
+        second.seal_checkpoint()
+    finally:
+        second.close()
 
     actual = read_state(second)
 
     assert_state_equal(expected, actual)
 
-    second.close()
+
+# def test_resume_matches_single_run(tmp_path):
+#     """Persistent state resumed across processes must equal one continuous run."""
+
+#     points_a = make_points(
+#         [
+#             (0.20, 0.20, 10.0, 0.25, 1.0),
+#             (0.30, 0.30, 20.0, 0.25, 1.0),
+#         ]
+#     )
+
+#     points_b = make_points(
+#         [
+#             (0.40, 0.40, 30.0, 0.50, 2.0),
+#             (1.20, 0.20, -50.0, 0.75, 3.0),
+#         ]
+#     )
+
+#     continuous = make_accumulator(tmp_path, "continuous")
+#     continuous.update(points_a, dataset_id="source-a")
+#     continuous.mark_registered("source-a")
+
+#     continuous.update(points_b, dataset_id="source-b")
+#     continuous.mark_registered("source-b")
+
+#     continuous.record_stream_lineage()
+#     continuous.seal_checkpoint()
+#     continuous.close()
+
+#     # continuous.update(points_a)
+#     # continuous.update(points_b)
+#     # continuous.close()
+#     expected = read_state(continuous)
+
+#     state_fn = tmp_path / "resumed.fusion.tif"
+
+#     first = MultiStackAccumulator(
+#         region=[0.0, 2.0, 0.0, 1.0],
+#         x_inc=1.0,
+#         y_inc=1.0,
+#         output_fn=str(tmp_path / "resumed.tif"),
+#         state_fn=str(state_fn),
+#         strategy="mean",
+#         resume=False,
+#     )
+#     first.update(points_a, dataset_id="source-a")
+#     first.mark_registered("source-a")
+#     first.record_stream_lineage()
+#     first.seal_checkpoint()
+#     first.close()
+#     #first.update(points_a)
+#     #first.close()
+
+#     second = MultiStackAccumulator(
+#         region=[0.0, 2.0, 0.0, 1.0],
+#         x_inc=1.0,
+#         y_inc=1.0,
+#         output_fn=str(tmp_path / "resumed.tif"),
+#         state_fn=str(state_fn),
+#         strategy="mean",
+#         resume=True,
+#     )
+#     second.update(points_b, dataset_id="source-b")
+#     second.mark_registered("source-b")
+#     second.record_stream_lineage()
+#     second.seal_checkpoint()
+#     second.close()
+#     #second.update(points_b)
+#     #second.close()
+
+#     actual = read_state(second)
+
+#     assert_state_equal(expected, actual)
+
+#     second.close()
 
 
 def one_cell_points(z, weight):
@@ -220,3 +301,23 @@ def test_mixed_lower_tier_is_ignored(tmp_path):
     assert_state_equal(before, after)
 
     acc.close()
+
+
+def test_resume_rejects_unsealed_state(tmp_path):
+    """Closing an accumulator must not imply successful completion."""
+
+    points = make_points([(0.20, 0.20, 10.0, 1.0, 0.0)])
+
+    first = make_accumulator(tmp_path, "incomplete")
+    try:
+        first.update(points, dataset_id="source-a")
+        first.mark_registered("source-a")
+    finally:
+        first.close()
+
+    # No completed checkpoint was explicitly published.
+    with pytest.raises(
+        ValueError,
+        match="Resume requires a valid completed checkpoint",
+    ):
+        make_accumulator(tmp_path, "incomplete", resume=True)

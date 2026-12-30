@@ -3,7 +3,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).parents[3]
-BUNDLES = ROOT / "src" / "globato" / "modules" / "bundles"
+BUNDLES = ROOT / "src" / "globato" / "elevation" / "modules" / "bundles"
 
 
 def _load(name):

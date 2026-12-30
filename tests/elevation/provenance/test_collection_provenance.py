@@ -11,11 +11,11 @@ from rasterio.transform import from_origin
 from rasterio.windows import Window
 
 from fetchez.spatial import Region
-from globato.hooks.metadata.fusion_provenance import FusionProvenance
-from globato.hooks.metadata.provenance import ProvenanceHook, SourceMasks
-from globato.hooks.metadata.stack_provenance import StackProvenance
-from globato.hooks.tools.stack_combine import StackCombine
-from globato.hooks.transforms.point_pixels import (
+from globato.elevation.hooks.provenance.fusion_provenance import FusionProvenance
+from globato.elevation.hooks.provenance.provenance import ProvenanceHook, SourceMasks
+from globato.elevation.hooks.provenance.stack_provenance import StackProvenance
+from globato.elevation.hooks.fusion.stack_combine import StackCombine
+from globato.elevation.hooks.fusion.point_pixels import (
     FUSION_BAND_MAP,
     FUSION_BANDS,
     FUSION_STATE_VERSION,
@@ -430,8 +430,8 @@ def test_stack_provenance_needs_stack_combine_first(tmp_path):
 
 def test_real_side_stack_and_stack_combine_grids_line_up(tmp_path, monkeypatch):
     """side_stack -> stack_combine -> provenance hooks on a geographic 1" grid."""
-    from globato.hooks.sinks.side_stack import SideStackGenerate
-    from globato.hooks.tools.stack_combine import StackCombine
+    from globato.elevation.hooks.fusion.side_stack import SideStackGenerate
+    from globato.elevation.hooks.fusion.stack_combine import StackCombine
 
     monkeypatch.chdir(tmp_path)
     region = Region(-118.5, -118.49, 34.0, 34.01, srs="EPSG:4326")

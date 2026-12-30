@@ -8,8 +8,8 @@ from rasterio.transform import from_origin
 from fetchez.spatial import Region
 from fetchez.modules.local_fs import LocalFS
 
-from globato.hooks.filters import rq as rq_module
-from globato.hooks.filters.rq import ReferenceQuality
+from globato.elevation.hooks.filters import rq as rq_module
+from globato.elevation.hooks.filters.rq import ReferenceQuality
 
 
 def make_entry(**overrides):

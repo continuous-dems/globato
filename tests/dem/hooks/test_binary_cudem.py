@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from globato.hooks.rasters.binary_cudem import BinaryCudemStepDown
+from globato.dem.hooks.binary_cudem import BinaryCudemStepDown
 
 
 def _land_mask(z, w=None, threshold=1.0):

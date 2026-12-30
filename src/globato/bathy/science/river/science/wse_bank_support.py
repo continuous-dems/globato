@@ -438,7 +438,10 @@ def _sample_bank_endpoints_by_block(
             abs_rows = rr + int(exact_window.row_off)
             abs_cols = cc + int(exact_window.col_off)
             xs, ys = rasterio.transform.xy(
-                ds.transform, abs_rows, abs_cols, offset="center"
+                ds.transform,
+                cast(Sequence[int], abs_rows),
+                cast(Sequence[int], abs_cols),
+                offset="center",
             )
             candidate_raster = np.column_stack(
                 [np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)]

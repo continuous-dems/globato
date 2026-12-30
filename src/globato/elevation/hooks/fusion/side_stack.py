@@ -61,8 +61,7 @@ from rasterio.crs import CRS
 
 from fetchez.core import FetchCancelled
 from fetchez.hooks import FetchHook
-from fetchez.utils import float_or, str2bool
-from fetchez.spatial import parse_increments
+from fetchez.utils import str2bool
 from fetchez.entry import source_id, dataset_id
 
 from fetchez.artifacts import (
@@ -87,7 +86,7 @@ from globato.elevation.fusion import (
     FUSION_STATE_VERSION,
 )
 
-from globato.hooks.transforms.point_pixels import Point2PixelStream
+from globato.elevation.hooks.fusion.point_pixels import Point2PixelStream
 from globato.elevation.fusion.accumulator import FusionAccumulator
 from globato.elevation.fusion import (
     FusionGrid,
@@ -145,21 +144,18 @@ SIDESTACK_RECEIPT_FIELDS = {
 
 
 def _resolve_grid(region: Any, res: Any, crs: Any) -> dict[str, Any]:
-    """Resolve the exact raster grid used by Point2PixelStream."""
+    """Resolve the exact FusionGrid used for caching and accumulation."""
 
-    inc = float_or(parse_increments(res))
-    if inc is None:
-        raise ValueError(f"Unable to resolve side-stack resolution {res!r}")
-
-    xcount, ycount, gt = region.geo_transform(x_inc=inc, y_inc=inc, node="grid")
-    grid = FusionGrid(
-        xcount,
-        ycount,
-        rasterio.transform.from_origin(gt[0], gt[3], gt[1], abs(gt[5])),
-        crs,
+    grid = FusionGrid.from_region(
+        region,
+        res,
+        res,
+        crs=crs,
     )
+
     result = grid.to_dict()
     result["resolution"] = list(grid.resolution)
+
     return result
 
 
@@ -647,6 +643,7 @@ class SideStackGenerate(FetchHook):
         replace_existing: bool = False,
         receipt: dict | None = None,
         managed_build=None,
+        register=True,
     ):
         """Write FusionState atomically while yielding identical chunks onward."""
 
@@ -826,7 +823,9 @@ class SideStackGenerate(FetchHook):
                     if bundle is not None
                     else file_digest(cache_path),
                 }
-            _register_side_stack(self, entry, cache_path, bundle)
+            if register:
+                _register_side_stack(self, entry, cache_path, bundle)
+
             logger.debug("Side-stack cached: %s", os.path.basename(cache_path))
 
         finally:
@@ -994,7 +993,7 @@ class SideStackGenerate(FetchHook):
             fusion_stream = point_to_state._stream_wrapper(
                 entry["stream"],
                 entry=entry,
-                region=region,
+                grid=FusionGrid.from_dict(grid),
             )
 
             if layout == "bundle":

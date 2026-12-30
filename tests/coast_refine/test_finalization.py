@@ -14,7 +14,7 @@ from globato.coast_refine.geometry_crs import (
     operation_record,
     science_horizontal_view,
 )
-from globato.hooks.sinks.coast_mask_side_stack import native_source_identity
+from globato.coast_refine.hooks.coast_mask_side_stack import native_source_identity
 
 
 def test_compound_geometry_is_explicitly_horizontal():

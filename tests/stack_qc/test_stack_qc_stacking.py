@@ -1,19 +1,25 @@
 """Exact cached block rebuild versus the existing native source-stream path."""
 
 from pathlib import Path
-import shutil
 import numpy as np
 import pytest
 import rasterio
 from rasterio.transform import from_origin
 from rasterio.windows import Window
 from fetchez.spatial import Region
-from globato.hooks.sinks.multi_stack import MultiStackHook
-from globato.hooks.transforms.point_pixels import FUSION_BANDS
+from globato.elevation.hooks.fusion.multi_stack import MultiStackHook
 from globato.qc.stack import io, store as source_store
 from globato.qc.stack.context import WorkingSurface
 from globato.qc.stack.native import masked_stream
-from globato.qc.stack.stacking import rebuild
+from globato.qc.stack.stacking import rebuild, WorkingState
+
+from globato.elevation.fusion import FusionGrid
+
+from globato.elevation.fusion.schema import (
+    FUSION_BANDS,
+    FUSION_STATE_DATATYPE,
+    FUSION_STATE_VERSION,
+)
 
 
 def fixture(tmp_path, strategy):
@@ -52,6 +58,11 @@ def fixture(tmp_path, strategy):
         )
         with rasterio.open(path, "w", **profile) as ds:
             ds.write(data)
+            ds.descriptions = tuple(FUSION_BANDS)
+            ds.update_tags(
+                GLOBATO_DATATYPE=FUSION_STATE_DATATYPE,
+                GLOBATO_FUSION_VERSION=str(FUSION_STATE_VERSION),
+            )
             for i, name in enumerate(FUSION_BANDS, 1):
                 ds.set_band_description(i, name)
         records.append(
@@ -125,17 +136,34 @@ def test_rebuilt_all_bands_exactly_match_native_replay_and_reuse_unchanged_block
     stack, region, records = fixture(tmp_path, strategy)
     offsets = {}  # kept across the rebuilds, as WorkingSurface does
 
-    def target(name, previous_state):
-        """A fresh state, or (incremental) a copy of the previous one."""
-        state = tmp_path / f"{name}.state.tif"
-        if incremental:
-            shutil.copyfile(previous_state, state)
-        return stack.create_accumulator(
+    def target(name, previous_state=None):
+        grid = FusionGrid.from_region(
             region,
-            output=str(tmp_path / f"{name}.tif"),
-            state=str(state),
-            resume=incremental,
+            stack.res,
+            stack.res,
+            crs=stack.crs,
         )
+
+        return WorkingState(
+            grid,
+            state=tmp_path / f"{name}.state.tif",
+            output=tmp_path / f"{name}.tif",
+            strategy=stack.strategy,
+            weight_threshold=stack.weight_threshold,
+            previous_state=previous_state if incremental else None,
+        )
+
+    # def target(name, previous_state):
+    #     """A fresh state, or (incremental) a copy of the previous one."""
+    #     state = tmp_path / f"{name}.state.tif"
+    #     if incremental:
+    #         shutil.copyfile(previous_state, state)
+    #     return stack.create_accumulator(
+    #         region,
+    #         output=str(tmp_path / f"{name}.tif"),
+    #         state=str(state),
+    #         resume=incremental,
+    #     )
 
     def same_state(acc, wanted):
         with rasterio.open(acc.state_fn) as a, rasterio.open(wanted) as b:
@@ -146,11 +174,12 @@ def test_rebuilt_all_bands_exactly_match_native_replay_and_reuse_unchanged_block
         # Sources read from the decoded store must stack exactly the same.
         store = str(tmp_path / "store")
         assert all(source_store.build(records, store))
-    a = stack.create_accumulator(
-        region,
-        output=str(tmp_path / "base.tif"),
-        state=str(tmp_path / "base.state.tif"),
-    )
+    a = target("base")
+    # a = stack.create_accumulator(
+    #     region,
+    #     output=str(tmp_path / "base.tif"),
+    #     state=str(tmp_path / "base.state.tif"),
+    # )
     details = rebuild(a, records, None, workers=workers, store=store, offsets=offsets)
     a.finalize(statistics=False)
     previous = dict(**details, state=a.state_fn, masks=None)
@@ -235,7 +264,7 @@ def test_working_dem_runs_as_child_pipeline_with_shared_cache(tmp_path, monkeypa
     """Raster hooks resolve barriers and dist2coast below the build's cache root,
     and run in a child of the build's context."""
     from fetchez.core import FetchContext
-    from globato.hooks.rasters.binary_cudem import BinaryCudemStepDown
+    from globato.dem.hooks.binary_cudem import BinaryCudemStepDown
 
     seen = []
     original = BinaryCudemStepDown.process_raster
@@ -259,8 +288,8 @@ def test_working_dem_runs_as_child_pipeline_with_shared_cache(tmp_path, monkeypa
 def test_working_hooks_run_in_order_and_the_last_one_is_the_working_dem(
     tmp_path, monkeypatch
 ):
-    from globato.hooks.rasters.binary_cudem import BinaryCudemStepDown
-    from globato.hooks.rasters.fill import RasterFill
+    from globato.dem.hooks.binary_cudem import BinaryCudemStepDown
+    from globato.raster.hooks.fill import RasterFill
 
     calls = []
     for cls in (BinaryCudemStepDown, RasterFill):
@@ -387,7 +416,13 @@ def _sparse_source(path, blocks, value=-50.0):
             data[2] = 2.0
             data[0] = value * 2.0
             data[3] = value * value * 2.0
+            dst.descriptions = tuple(FUSION_BANDS)
+            dst.update_tags(
+                GLOBATO_DATATYPE=FUSION_STATE_DATATYPE,
+                GLOBATO_FUSION_VERSION=str(FUSION_STATE_VERSION),
+            )
             dst.write(data, window=Window(col * 256, row * 256, 256, 256))
+
     with rasterio.open(path) as ds:
         g = io.grid(ds)
     return dict(
@@ -435,27 +470,54 @@ def test_unwritten_sparse_blocks_are_skipped_with_identical_results(
 
 
 def test_side_stacks_are_written_sparse(tmp_path):
-    """Blocks no source chunk touches are not stored."""
-    import globato.qc.stack.stacking as stacking
-    from globato.hooks.sinks.side_stack import SideStackGenerate
-
-    profile = SideStackGenerate._creation_profile(
-        dict(
-            driver="GTiff",
-            width=1024,
-            height=1024,
-            count=7,
-            crs="EPSG:32611",
-            transform=from_origin(350000, 3750000, 3, 3),
-        )
+    from globato.elevation.fusion import (
+        FusionGrid,
+        FusionState,
+        FusionStore,
     )
-    assert profile["sparse_ok"] is True
+    from globato.qc.stack.stacking import written_blocks
+
+    grid = FusionGrid(
+        1024,
+        1024,
+        from_origin(350000, 3750000, 3, 3),
+        "EPSG:32611",
+    )
+
     path = tmp_path / "s.tif"
-    with rasterio.open(path, "w+", **profile) as dst:
-        dst.write(
-            dst.read(window=Window(0, 0, 256, 256)) + 1, window=Window(0, 0, 256, 256)
-        )
-    assert stacking.written_blocks(path)[2] == {(0, 0)}
+
+    with FusionStore.create(path, grid, sparse=True) as store:
+        window = Window(0, 0, 256, 256)
+
+        state = FusionState(np.ones((7, 256, 256), dtype="float64"))
+
+        store.write(state, window)
+
+    assert written_blocks(path)[2] == {(0, 0)}
+
+
+# def test_side_stacks_are_written_sparse(tmp_path):
+#     """Blocks no source chunk touches are not stored."""
+#     import globato.qc.stack.stacking as stacking
+#     from globato.elevation.hooks.fusion.side_stack import SideStackGenerate
+
+#     profile = SideStackGenerate._creation_profile(
+#         dict(
+#             driver="GTiff",
+#             width=1024,
+#             height=1024,
+#             count=7,
+#             crs="EPSG:32611",
+#             transform=from_origin(350000, 3750000, 3, 3),
+#         )
+#     )
+#     assert profile["sparse_ok"] is True
+#     path = tmp_path / "s.tif"
+#     with rasterio.open(path, "w+", **profile) as dst:
+#         dst.write(
+#             dst.read(window=Window(0, 0, 256, 256)) + 1, window=Window(0, 0, 256, 256)
+#         )
+#     assert stacking.written_blocks(path)[2] == {(0, 0)}
 
 
 def test_same_grid_accepted_stream_reads_only_blocks_with_data(tmp_path):

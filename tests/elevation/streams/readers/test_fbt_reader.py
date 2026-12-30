@@ -7,7 +7,7 @@ import struct
 import numpy as np
 import pytest
 
-from globato.streams.readers.multibeam import (
+from globato.elevation.streams.readers.multibeam import (
     FBT_COMMENT1,
     FBT_COMMENT2,
     FBT_V1,
