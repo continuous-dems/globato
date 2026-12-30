@@ -32,6 +32,18 @@ def validate_source_water(water, original):
         raise ValueError("Source retention exclusion exceeds starting water domain")
 
 
+def _classified_water_overlap(classification, water):
+    """Clip a declared subtype without overlaying an empty geometry."""
+    from ._science.coastline_classify import polygon_water
+
+    # GEOS can fail when intersecting an empty GeometryCollection.
+    if classification.is_empty:
+        return polygon_water(classification)
+    if water.is_empty:
+        return polygon_water(water)
+    return polygon_water(classification.intersection(water))
+
+
 def publish_retention(pending, baseline, *, terrain):
     """Reuse scientific connectivity; keep original native-source geography.
 
@@ -42,7 +54,6 @@ def publish_retention(pending, baseline, *, terrain):
     """
     from .application import declared_water_subtypes
     from ._science.raster_science import regional_water_components
-    from ._science.coastline_classify import polygon_water
 
     root = Path(pending)
     context = read_polygon(root / "coverage.gpkg")
@@ -63,8 +74,8 @@ def publish_retention(pending, baseline, *, terrain):
         "marine_water": groups["marine"],
         "inland_water": groups["inland"],
         "unresolved_water": groups["unresolved"],
-        "classified_ocean": polygon_water(ocean.intersection(water)),
-        "classified_inland_water": polygon_water(inland.intersection(water)),
+        "classified_ocean": _classified_water_overlap(ocean, water),
+        "classified_inland_water": _classified_water_overlap(inland, water),
     }
     for name, geometry in products.items():
         write_polygon(root / ("retention_" + name + ".gpkg"), geometry)

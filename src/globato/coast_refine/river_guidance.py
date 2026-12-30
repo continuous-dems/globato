@@ -14,34 +14,9 @@ from __future__ import annotations
 import numpy as np
 from scipy import ndimage as ndi
 
+from globato.utils import pava_non_decreasing
+
 from .grid_metrics import cell_spacing_m
-
-
-def pava_non_decreasing(values):
-    """PAVA from GLOS river/science/wse_profiles.py (pure numerical kernel)."""
-    y = np.asarray(values, dtype=float)
-    if y.size <= 1:
-        return y.copy()
-    starts, ends, weights, means = [], [], [], []
-    for i, v in enumerate(y):
-        starts.append(i)
-        ends.append(i + 1)
-        weights.append(1.0)
-        means.append(float(v))
-        while len(means) >= 2 and means[-2] > means[-1]:
-            w = weights[-2] + weights[-1]
-            m = (means[-2] * weights[-2] + means[-1] * weights[-1]) / w
-            ends[-2] = ends[-1]
-            weights[-2] = w
-            means[-2] = m
-            starts.pop()
-            ends.pop()
-            weights.pop()
-            means.pop()
-    out = np.empty_like(y)
-    for first, last, mean in zip(starts, ends, means):
-        out[first:last] = mean
-    return out
 
 
 def bank_smooth_surface(

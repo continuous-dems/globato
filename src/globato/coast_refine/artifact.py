@@ -9,7 +9,7 @@ from shapely.geometry import box
 from ._io import digest, identity, read_polygon, polygonal_geometry
 from ._science.input_contracts import check_encoding
 from .selection import horizontal_crs
-from .geometry_crs import horizontal_frame
+from .geometry_crs import horizontal_frame, transform_bounds_polygon
 
 MODES = ("ocean", "ocean_connected", "inland_water", "water", "land")
 
@@ -379,23 +379,9 @@ class MaskArtifact:
             if region is None:
                 scope = self.aoi
             else:
-                crs = region.srs or "EPSG:4326"
-                scope = (
-                    gpd.GeoSeries(
-                        [
-                            box(
-                                region.xmin, region.ymin, region.xmax, region.ymax
-                            ).segmentize(
-                                max(
-                                    region.xmax - region.xmin, region.ymax - region.ymin
-                                )
-                                / 64
-                            )
-                        ],
-                        crs=horizontal_crs(crs),
-                    )
-                    .to_crs(4326)
-                    .iloc[0]
+                scope = transform_bounds_polygon(
+                    (region.xmin, region.ymin, region.xmax, region.ymax),
+                    region.srs or "EPSG:4326",
                 )
         if scope.is_empty or not scope.is_valid:
             raise ValueError("Requested processing AOI is invalid")

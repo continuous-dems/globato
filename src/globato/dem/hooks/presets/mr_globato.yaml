@@ -1,0 +1,113 @@
+name: mr-globato
+description: "The standard Multi-Resolution Global Bathymetry and Topography pipeline."
+tags:
+  - globato-dem
+  - dem
+hooks:
+  - name: spatial-crop
+  - name: audit
+  - name: enrich
+  - name: transfer_log
+  - name: drop_class
+  - name: provenance
+    id: source-module-provenance
+    args:
+      res: 3s
+      output: "%name%_%batch_name%_provenance.tif"
+
+  - name: source_masks
+    id: source-module-masks
+    args:
+      res: 3s
+      output: "%name%_%batch_name%_sources.vrt"
+
+  - name: multi_stack
+    id: multi-stack-accumulator
+    args:
+      res: 3s
+      crs: epsg:4326+3855
+      strategy: mixed
+      nodata: -9999.0
+      weight_threshold: 3/2/1/.75/.5/.4/.3/.2/.1
+      output: "%name%_%batch_name%_stack.tif"
+      # state_fn: "%name%_%batch_name%_state.tif"
+
+  - name: stack_provenance
+    id: multi-stack-provenance
+    args:
+      storage: disk
+      output: "%name%_%batch_name%_stack_sources.vrt"
+      vector_output: "%name%_%batch_name%_sm.gpkg"
+      group_by: MODULE/WEIGHT
+
+  - name: focus_sink
+    id: focus-on-stack
+    args:
+      target: multi_stack
+
+  - name: raster_stream
+    id: stream-multi-stack
+    args:
+      stream_type: raster
+      chunk_size: 2048
+      stage: collection
+
+  - name: ms_binary_cudem
+    id: multi-stack-binary-cudem
+    args:
+      resolutions: 3s/9s/15s
+      weights:
+        - 0.25
+        - 0.1
+      steps: 2
+      blend_dists: 0/0/0
+      barrier: osm
+      previous_tier_resampling: "cubic_spline"
+      bathy_max_z: "ocean:-0.01,river:0,lake:None,wetland:None,estuary:0"
+      # algos: interp_gmt
+      # algos: "interp_gmt:tension=1/interp_gmt:tension=.75/interp_gmt:tension=.35"
+      # algos: raster_fill/interp_rbf
+      # algos: raster_fill:max_distance=6/raster_fill:max_distance=12/interp_gmt:tension=.95
+      algos: raster_fill
+      output: "%name%_%batch_name%.tif"
+
+  - name: focus_sink
+    id: focus-on-cudem
+    args: {target: "ms_binary_cudem"}
+
+  - name: raster_metadata
+    id: cudem-metadata
+    args:
+      tags: "Project=Coastal Relief Model,Version=6,Author=NCEI"
+      bands: "Elevation (meters)"
+
+  - name: format_cog
+    id: cudem-to-cog
+    args:
+      overviews: 2/4/8/16/32
+      resampling: average
+
+  - name: viz_geoshade
+    id: cudem-hillshade
+    args:
+      output: "%name%_%batch_name%_hs.tif"
+      cmap: coastal_relief
+      cog: true
+
+  - name: cleanup_tmp
+    id: cleanup-tmp-files
+    args: {"target_dir": "tmp"}
+
+  - name: copy_artifact
+    id: copy-cudem-to-delivery
+    args:
+      target_dir: "%outdir%/delivery"
+      match:
+        - "%name%_%batch_name%.tif"
+
+  - name: copy_artifact
+    id: copy-hillshade-to-delivery
+    args:
+      target_dir: "%outdir%/delivery/hs"
+      match:
+        - "%name%_%batch_name%_hs.tif"

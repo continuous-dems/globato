@@ -1,0 +1,54 @@
+project:
+  name: "socal-crm-standard"
+  description: >
+    Production-grade 1-arc-second Southern California Coastal Relief Model.
+    Blends high-res local topo (CoNED, 3DEP) with dense bathymetry
+    (MBDB, NOS, eHydro) and fills deep water with GEBCO.
+  tags:
+    - globato
+    - crm
+    - california
+
+execution:
+  threads: 4
+
+schemas:
+  - name: validate-components
+
+  - name: validate-dependencies
+
+  - name: validate-outputs
+    args:
+      strict: false
+
+  - name: validate-parameters
+    args:
+      strict: false
+
+  - name: validate-paths
+    args:
+      strict: false
+
+  - name: globato-dem
+
+modifiers:
+  - name: ensure-spatial-claim
+    args:
+      res: 1s
+
+  - name: buffer-and-cut
+    args:
+      pct: 20
+      inc: 1s
+      outname: "%name%_%batch_name%"
+
+modules:
+  - bundle: socal-crm-bathy-topo
+
+global_hooks:
+  - preset: mr-globato-crm
+    overrides:
+      hooks:
+        - id: multi-stack-binary-cudem
+          args:
+            bathy_max_z: "ocean:-0.01,river:0,lake:None,wetland:0,estuary:0"

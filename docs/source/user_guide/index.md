@@ -10,7 +10,11 @@ quickstart
 cli_usage
 point_pixels
 dem_generation
+river_source
 tnm_hydroflat
+stack_qc
+stack_qc_examples
+stack_qc_maintainers
 ../raster_viz/README
 
 ```

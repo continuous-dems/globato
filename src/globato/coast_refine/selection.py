@@ -15,16 +15,30 @@ def horizontal_crs(value):
 
 
 def centre_selection(
-    native, geometry, window, *, geometry_crs="EPSG:4326", transformer=None
+    native,
+    geometry,
+    window,
+    *,
+    geometry_crs="EPSG:4326",
+    transformer=None,
+    selected=None,
 ):
+    """Test strict cell centres; unselected cells are returned as False."""
     shape = (int(window.height), int(window.width))
+    if selected is not None and selected.shape != shape:
+        raise ValueError("Selection shape does not match raster window")
     if geometry is None or not geometry.is_valid:
         raise ValueError("Missing or invalid source-retention geometry")
     if geometry.is_empty:
         return np.zeros(shape, dtype=bool)
     if geometry.geom_type not in ("Polygon", "MultiPolygon"):
         raise ValueError("Source-retention geometry must be polygonal")
-    rows, cols = np.indices(shape, dtype=np.float64)
+    if selected is None:
+        rows, cols = np.indices(shape, dtype=np.float64)
+    else:
+        rows, cols = np.nonzero(selected)
+        if not rows.size:
+            return np.zeros(shape, dtype=bool)
     affine = native.window_transform(window)
     x, y = affine * (cols + 0.5, rows + 0.5)
     operation = transformer or Transformer.from_crs(
@@ -35,4 +49,9 @@ def centre_selection(
         raise ValueError(
             "Nonfinite source cell centres after horizontal transformation"
         )
-    return shapely.contains_xy(geometry, x, y)
+    inside = shapely.contains_xy(geometry, x, y)
+    if selected is None:
+        return inside
+    keep = np.zeros(shape, dtype=bool)
+    keep[rows, cols] = inside
+    return keep

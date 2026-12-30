@@ -1,0 +1,511 @@
+{
+  "reference": "v15.0.1",
+  "checks": 72,
+  "result": "all source masks and receipt counts identical",
+  "cases": [
+    {
+      "case": "valley/off/R0",
+      "signature": "0d939b76b31c481c0790e0b37c725937c9cc9b4c5ff88891a7e048f1b4574422",
+      "rejected": 14850,
+      "restored": 0,
+      "excluded": null
+    },
+    {
+      "case": "valley/off/R1",
+      "signature": "925ab0923ae9a8d5f2b96cf6dc0a610b3adcef4eba6883b477f0771d603a0eb6",
+      "rejected": 9822,
+      "restored": 5028,
+      "excluded": null
+    },
+    {
+      "case": "valley/off/R2",
+      "signature": "9fbc629d26d855525f15e9aecdfb65b2e7295995ed1ead3926f6f2c1e0644632",
+      "rejected": 8058,
+      "restored": 6792,
+      "excluded": null
+    },
+    {
+      "case": "valley/off/R3",
+      "signature": "9fbc629d26d855525f15e9aecdfb65b2e7295995ed1ead3926f6f2c1e0644632",
+      "rejected": 8058,
+      "restored": 6792,
+      "excluded": null
+    },
+    {
+      "case": "valley/near-complete/R0",
+      "signature": "0d939b76b31c481c0790e0b37c725937c9cc9b4c5ff88891a7e048f1b4574422",
+      "rejected": 14850,
+      "restored": 0,
+      "excluded": 0
+    },
+    {
+      "case": "valley/near-complete/R1",
+      "signature": "925ab0923ae9a8d5f2b96cf6dc0a610b3adcef4eba6883b477f0771d603a0eb6",
+      "rejected": 9822,
+      "restored": 5028,
+      "excluded": 0
+    },
+    {
+      "case": "valley/near-complete/R2",
+      "signature": "9fbc629d26d855525f15e9aecdfb65b2e7295995ed1ead3926f6f2c1e0644632",
+      "rejected": 8058,
+      "restored": 6792,
+      "excluded": 0
+    },
+    {
+      "case": "valley/near-complete/R3",
+      "signature": "9fbc629d26d855525f15e9aecdfb65b2e7295995ed1ead3926f6f2c1e0644632",
+      "rejected": 8058,
+      "restored": 6792,
+      "excluded": 0
+    },
+    {
+      "case": "valley/redundant/R0",
+      "signature": "c49d3c023ae657349072fa8c618b7699ae2d5c5e3772c9ab9f02a267c4c42161",
+      "rejected": 30828,
+      "restored": 0,
+      "excluded": 15978
+    },
+    {
+      "case": "valley/redundant/R1",
+      "signature": "ac358370825ddea37240e96ba292c1ea1af8b611e79d56eca77f8f2f349b266e",
+      "rejected": 25800,
+      "restored": 5028,
+      "excluded": 15978
+    },
+    {
+      "case": "valley/redundant/R2",
+      "signature": "081d849876b687bae23558e8e9da36f86d880c4f118bc0ce7b8c7e2e85e481b7",
+      "rejected": 24036,
+      "restored": 6792,
+      "excluded": 15978
+    },
+    {
+      "case": "valley/redundant/R3",
+      "signature": "081d849876b687bae23558e8e9da36f86d880c4f118bc0ce7b8c7e2e85e481b7",
+      "rejected": 24036,
+      "restored": 6792,
+      "excluded": 15978
+    },
+    {
+      "case": "valley/off/single_R2",
+      "signature": "9fbc629d26d855525f15e9aecdfb65b2e7295995ed1ead3926f6f2c1e0644632",
+      "rejected": 8058,
+      "restored": 6792,
+      "excluded": null
+    },
+    {
+      "case": "valley/near-complete/single_R2",
+      "signature": "9fbc629d26d855525f15e9aecdfb65b2e7295995ed1ead3926f6f2c1e0644632",
+      "rejected": 8058,
+      "restored": 6792,
+      "excluded": 0
+    },
+    {
+      "case": "valley/redundant/single_R2",
+      "signature": "081d849876b687bae23558e8e9da36f86d880c4f118bc0ce7b8c7e2e85e481b7",
+      "rejected": 24036,
+      "restored": 6792,
+      "excluded": 15978
+    },
+    {
+      "case": "reject/zero/L1/CFalse",
+      "signature": "fd57aad5b60a3c16275e5a894a1e0d330d6f34658f115857cf9d44ea593cbc1b",
+      "rejected": 126,
+      "restored": null,
+      "excluded": null
+    },
+    {
+      "case": "reject/zero/L1/CTrue",
+      "signature": "fd57aad5b60a3c16275e5a894a1e0d330d6f34658f115857cf9d44ea593cbc1b",
+      "rejected": 126,
+      "restored": null,
+      "excluded": null
+    },
+    {
+      "case": "reject/zero/L2/CFalse",
+      "signature": "fd57aad5b60a3c16275e5a894a1e0d330d6f34658f115857cf9d44ea593cbc1b",
+      "rejected": 126,
+      "restored": null,
+      "excluded": null
+    },
+    {
+      "case": "reject/zero/L2/CTrue",
+      "signature": "fd57aad5b60a3c16275e5a894a1e0d330d6f34658f115857cf9d44ea593cbc1b",
+      "rejected": 126,
+      "restored": null,
+      "excluded": null
+    },
+    {
+      "case": "reject/zero/L3/CFalse",
+      "signature": "cec242d6dff2226ed8464ba0127084074161ddec3a60557f84cda9e7b5361962",
+      "rejected": 4698,
+      "restored": null,
+      "excluded": null
+    },
+    {
+      "case": "reject/zero/L3/CTrue",
+      "signature": "cec242d6dff2226ed8464ba0127084074161ddec3a60557f84cda9e7b5361962",
+      "rejected": 4698,
+      "restored": null,
+      "excluded": null
+    },
+    {
+      "case": "reject/removed/L1/CFalse",
+      "signature": "1728cda29f309747088abb4ad1922d5eb703395c19720cf006c11cb2ff20ecf1",
+      "rejected": 14976,
+      "restored": null,
+      "excluded": null
+    },
+    {
+      "case": "reject/removed/L1/CTrue",
+      "signature": "1728cda29f309747088abb4ad1922d5eb703395c19720cf006c11cb2ff20ecf1",
+      "rejected": 14976,
+      "restored": null,
+      "excluded": null
+    },
+    {
+      "case": "reject/removed/L2/CFalse",
+      "signature": "1728cda29f309747088abb4ad1922d5eb703395c19720cf006c11cb2ff20ecf1",
+      "rejected": 14976,
+      "restored": null,
+      "excluded": null
+    },
+    {
+      "case": "reject/removed/L2/CTrue",
+      "signature": "1728cda29f309747088abb4ad1922d5eb703395c19720cf006c11cb2ff20ecf1",
+      "rejected": 14976,
+      "restored": null,
+      "excluded": null
+    },
+    {
+      "case": "reject/removed/L3/CFalse",
+      "signature": "28a11915d38a62789f2bc9b465f739c6094578a59511fbfb21553bd8382a83a9",
+      "rejected": 15252,
+      "restored": null,
+      "excluded": null
+    },
+    {
+      "case": "reject/removed/L3/CTrue",
+      "signature": "28a11915d38a62789f2bc9b465f739c6094578a59511fbfb21553bd8382a83a9",
+      "rejected": 15252,
+      "restored": null,
+      "excluded": null
+    },
+    {
+      "case": "ridge/off/R0",
+      "signature": "0d939b76b31c481c0790e0b37c725937c9cc9b4c5ff88891a7e048f1b4574422",
+      "rejected": 14850,
+      "restored": 0,
+      "excluded": null
+    },
+    {
+      "case": "ridge/off/R1",
+      "signature": "925ab0923ae9a8d5f2b96cf6dc0a610b3adcef4eba6883b477f0771d603a0eb6",
+      "rejected": 9822,
+      "restored": 5028,
+      "excluded": null
+    },
+    {
+      "case": "ridge/off/R2",
+      "signature": "9fbc629d26d855525f15e9aecdfb65b2e7295995ed1ead3926f6f2c1e0644632",
+      "rejected": 8058,
+      "restored": 6792,
+      "excluded": null
+    },
+    {
+      "case": "ridge/off/R3",
+      "signature": "9fbc629d26d855525f15e9aecdfb65b2e7295995ed1ead3926f6f2c1e0644632",
+      "rejected": 8058,
+      "restored": 6792,
+      "excluded": null
+    },
+    {
+      "case": "ridge/near-complete/R0",
+      "signature": "0d939b76b31c481c0790e0b37c725937c9cc9b4c5ff88891a7e048f1b4574422",
+      "rejected": 14850,
+      "restored": 0,
+      "excluded": 0
+    },
+    {
+      "case": "ridge/near-complete/R1",
+      "signature": "925ab0923ae9a8d5f2b96cf6dc0a610b3adcef4eba6883b477f0771d603a0eb6",
+      "rejected": 9822,
+      "restored": 5028,
+      "excluded": 0
+    },
+    {
+      "case": "ridge/near-complete/R2",
+      "signature": "9fbc629d26d855525f15e9aecdfb65b2e7295995ed1ead3926f6f2c1e0644632",
+      "rejected": 8058,
+      "restored": 6792,
+      "excluded": 0
+    },
+    {
+      "case": "ridge/near-complete/R3",
+      "signature": "9fbc629d26d855525f15e9aecdfb65b2e7295995ed1ead3926f6f2c1e0644632",
+      "rejected": 8058,
+      "restored": 6792,
+      "excluded": 0
+    },
+    {
+      "case": "ridge/redundant/R0",
+      "signature": "c49d3c023ae657349072fa8c618b7699ae2d5c5e3772c9ab9f02a267c4c42161",
+      "rejected": 30828,
+      "restored": 0,
+      "excluded": 15978
+    },
+    {
+      "case": "ridge/redundant/R1",
+      "signature": "ac358370825ddea37240e96ba292c1ea1af8b611e79d56eca77f8f2f349b266e",
+      "rejected": 25800,
+      "restored": 5028,
+      "excluded": 15978
+    },
+    {
+      "case": "ridge/redundant/R2",
+      "signature": "081d849876b687bae23558e8e9da36f86d880c4f118bc0ce7b8c7e2e85e481b7",
+      "rejected": 24036,
+      "restored": 6792,
+      "excluded": 15978
+    },
+    {
+      "case": "ridge/redundant/R3",
+      "signature": "081d849876b687bae23558e8e9da36f86d880c4f118bc0ce7b8c7e2e85e481b7",
+      "rejected": 24036,
+      "restored": 6792,
+      "excluded": 15978
+    },
+    {
+      "case": "ridge/off/single_R2",
+      "signature": "9fbc629d26d855525f15e9aecdfb65b2e7295995ed1ead3926f6f2c1e0644632",
+      "rejected": 8058,
+      "restored": 6792,
+      "excluded": null
+    },
+    {
+      "case": "ridge/near-complete/single_R2",
+      "signature": "9fbc629d26d855525f15e9aecdfb65b2e7295995ed1ead3926f6f2c1e0644632",
+      "rejected": 8058,
+      "restored": 6792,
+      "excluded": 0
+    },
+    {
+      "case": "ridge/redundant/single_R2",
+      "signature": "081d849876b687bae23558e8e9da36f86d880c4f118bc0ce7b8c7e2e85e481b7",
+      "rejected": 24036,
+      "restored": 6792,
+      "excluded": 15978
+    },
+    {
+      "case": "unknown/off/R0",
+      "signature": "3c47404b8b5caf5e7bc2a88229d7c36ef8af3370fab9164be0454801217f7be3",
+      "rejected": 1200,
+      "restored": 0,
+      "excluded": null
+    },
+    {
+      "case": "unknown/off/R1",
+      "signature": "2aba9c0e51bc528ab4a867cfdb8e43e3de172183e7ab85011594773d3c357569",
+      "rejected": 0,
+      "restored": 1200,
+      "excluded": null
+    },
+    {
+      "case": "unknown/off/R2",
+      "signature": "2aba9c0e51bc528ab4a867cfdb8e43e3de172183e7ab85011594773d3c357569",
+      "rejected": 0,
+      "restored": 1200,
+      "excluded": null
+    },
+    {
+      "case": "unknown/off/R3",
+      "signature": "2aba9c0e51bc528ab4a867cfdb8e43e3de172183e7ab85011594773d3c357569",
+      "rejected": 0,
+      "restored": 1200,
+      "excluded": null
+    },
+    {
+      "case": "unknown/near-complete/R0",
+      "signature": "3c47404b8b5caf5e7bc2a88229d7c36ef8af3370fab9164be0454801217f7be3",
+      "rejected": 1200,
+      "restored": 0,
+      "excluded": 0
+    },
+    {
+      "case": "unknown/near-complete/R1",
+      "signature": "2aba9c0e51bc528ab4a867cfdb8e43e3de172183e7ab85011594773d3c357569",
+      "rejected": 0,
+      "restored": 1200,
+      "excluded": 0
+    },
+    {
+      "case": "unknown/near-complete/R2",
+      "signature": "2aba9c0e51bc528ab4a867cfdb8e43e3de172183e7ab85011594773d3c357569",
+      "rejected": 0,
+      "restored": 1200,
+      "excluded": 0
+    },
+    {
+      "case": "unknown/near-complete/R3",
+      "signature": "2aba9c0e51bc528ab4a867cfdb8e43e3de172183e7ab85011594773d3c357569",
+      "rejected": 0,
+      "restored": 1200,
+      "excluded": 0
+    },
+    {
+      "case": "unknown/redundant/R0",
+      "signature": "3c47404b8b5caf5e7bc2a88229d7c36ef8af3370fab9164be0454801217f7be3",
+      "rejected": 1200,
+      "restored": 0,
+      "excluded": 0
+    },
+    {
+      "case": "unknown/redundant/R1",
+      "signature": "2aba9c0e51bc528ab4a867cfdb8e43e3de172183e7ab85011594773d3c357569",
+      "rejected": 0,
+      "restored": 1200,
+      "excluded": 0
+    },
+    {
+      "case": "unknown/redundant/R2",
+      "signature": "2aba9c0e51bc528ab4a867cfdb8e43e3de172183e7ab85011594773d3c357569",
+      "rejected": 0,
+      "restored": 1200,
+      "excluded": 0
+    },
+    {
+      "case": "unknown/redundant/R3",
+      "signature": "2aba9c0e51bc528ab4a867cfdb8e43e3de172183e7ab85011594773d3c357569",
+      "rejected": 0,
+      "restored": 1200,
+      "excluded": 0
+    },
+    {
+      "case": "unknown/off/single_R2",
+      "signature": "2aba9c0e51bc528ab4a867cfdb8e43e3de172183e7ab85011594773d3c357569",
+      "rejected": 0,
+      "restored": 1200,
+      "excluded": null
+    },
+    {
+      "case": "unknown/near-complete/single_R2",
+      "signature": "2aba9c0e51bc528ab4a867cfdb8e43e3de172183e7ab85011594773d3c357569",
+      "rejected": 0,
+      "restored": 1200,
+      "excluded": 0
+    },
+    {
+      "case": "unknown/redundant/single_R2",
+      "signature": "2aba9c0e51bc528ab4a867cfdb8e43e3de172183e7ab85011594773d3c357569",
+      "rejected": 0,
+      "restored": 1200,
+      "excluded": 0
+    },
+    {
+      "case": "competing/off/R0",
+      "signature": "0d939b76b31c481c0790e0b37c725937c9cc9b4c5ff88891a7e048f1b4574422",
+      "rejected": 14850,
+      "restored": 0,
+      "excluded": null
+    },
+    {
+      "case": "competing/off/R1",
+      "signature": "c76c8c4a99deffd2b1d41411b81aa28ee9c1716ae2770c20769a919d8915ef27",
+      "rejected": 11498,
+      "restored": 3352,
+      "excluded": null
+    },
+    {
+      "case": "competing/off/R2",
+      "signature": "bc36527e30e77437926f771f736b3cb70f14ba50c0c8c63a84aa5521fe770e12",
+      "rejected": 10322,
+      "restored": 4528,
+      "excluded": null
+    },
+    {
+      "case": "competing/off/R3",
+      "signature": "bc36527e30e77437926f771f736b3cb70f14ba50c0c8c63a84aa5521fe770e12",
+      "rejected": 10322,
+      "restored": 4528,
+      "excluded": null
+    },
+    {
+      "case": "competing/near-complete/R0",
+      "signature": "0d939b76b31c481c0790e0b37c725937c9cc9b4c5ff88891a7e048f1b4574422",
+      "rejected": 14850,
+      "restored": 0,
+      "excluded": 0
+    },
+    {
+      "case": "competing/near-complete/R1",
+      "signature": "c76c8c4a99deffd2b1d41411b81aa28ee9c1716ae2770c20769a919d8915ef27",
+      "rejected": 11498,
+      "restored": 3352,
+      "excluded": 0
+    },
+    {
+      "case": "competing/near-complete/R2",
+      "signature": "bc36527e30e77437926f771f736b3cb70f14ba50c0c8c63a84aa5521fe770e12",
+      "rejected": 10322,
+      "restored": 4528,
+      "excluded": 0
+    },
+    {
+      "case": "competing/near-complete/R3",
+      "signature": "bc36527e30e77437926f771f736b3cb70f14ba50c0c8c63a84aa5521fe770e12",
+      "rejected": 10322,
+      "restored": 4528,
+      "excluded": 0
+    },
+    {
+      "case": "competing/redundant/R0",
+      "signature": "c49d3c023ae657349072fa8c618b7699ae2d5c5e3772c9ab9f02a267c4c42161",
+      "rejected": 30828,
+      "restored": 0,
+      "excluded": 15978
+    },
+    {
+      "case": "competing/redundant/R1",
+      "signature": "bd9c772ff8fc3f10b720885082ce46426d4a04c747d981714db29a096939a540",
+      "rejected": 27476,
+      "restored": 3352,
+      "excluded": 15978
+    },
+    {
+      "case": "competing/redundant/R2",
+      "signature": "77bbdfa2ad30095ea1722a96b95a9b0b70c54a7a9d80eb92e8df9514285c7d3e",
+      "rejected": 26300,
+      "restored": 4528,
+      "excluded": 15978
+    },
+    {
+      "case": "competing/redundant/R3",
+      "signature": "77bbdfa2ad30095ea1722a96b95a9b0b70c54a7a9d80eb92e8df9514285c7d3e",
+      "rejected": 26300,
+      "restored": 4528,
+      "excluded": 15978
+    },
+    {
+      "case": "competing/off/single_R2",
+      "signature": "bc36527e30e77437926f771f736b3cb70f14ba50c0c8c63a84aa5521fe770e12",
+      "rejected": 10322,
+      "restored": 4528,
+      "excluded": null
+    },
+    {
+      "case": "competing/near-complete/single_R2",
+      "signature": "bc36527e30e77437926f771f736b3cb70f14ba50c0c8c63a84aa5521fe770e12",
+      "rejected": 10322,
+      "restored": 4528,
+      "excluded": 0
+    },
+    {
+      "case": "competing/redundant/single_R2",
+      "signature": "77bbdfa2ad30095ea1722a96b95a9b0b70c54a7a9d80eb92e8df9514285c7d3e",
+      "rejected": 26300,
+      "restored": 4528,
+      "excluded": 15978
+    }
+  ]
+}

@@ -5,7 +5,8 @@ import os
 import tempfile
 import numpy as np
 import rasterio
-from globato.hooks.transforms.point_pixels import FUSION_BANDS, finalize_fusion_state
+from globato.elevation.fusion.schema import FUSION_BANDS
+from globato.elevation.fusion import finalize_fusion_state
 from ._io import digest, identity, json_write
 
 
@@ -45,7 +46,7 @@ def publish_grid_products(
     of this comparison. Entry dictionaries are copied: display reduction must never
     replace the production side-stack or reapply source weights.
     """
-    from globato.hooks.tools.stack_combine import StackCombine
+    from globato.elevation.hooks.fusion.stack_combine import StackCombine
     import shutil
 
     participants = []
@@ -132,7 +133,7 @@ def publish_grid_products(
                     else "after_measured",
                     "participant_count": len(participants),
                     "scope": "Coast Mask group participants only",
-                    "reduction_owner": "globato.hooks.tools.stack_combine.StackCombine",
+                    "reduction_owner": "globato.elevation.hooks.fusion.stack_combine.StackCombine",
                 },
             }
         )

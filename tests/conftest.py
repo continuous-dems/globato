@@ -1,19 +1,56 @@
 import logging
+
 import pytest
 
 
-@pytest.fixture
-def cap_globato(caplog):
-    """Fixture to capture logs from the 'globato' logger despite propagate=False."""
-    logger = logging.getLogger("globato")
+def _logger_state(logger):
+    return {
+        "handlers": list(logger.handlers),
+        "level": logger.level,
+        "propagate": logger.propagate,
+        "disabled": logger.disabled,
+        "filters": list(logger.filters),
+    }
 
-    # Save original propagation state
-    original_propagate = logger.propagate
 
-    # Enable propagation so caplog can intercept the logs
-    logger.propagate = True
+def _restore_logger(logger, state):
+    logger.handlers[:] = state["handlers"]
+    logger.setLevel(state["level"])
+    logger.propagate = state["propagate"]
+    logger.disabled = state["disabled"]
+    logger.filters[:] = state["filters"]
 
-    yield caplog
 
-    # Restore original state after the test completes
-    logger.propagate = original_propagate
+@pytest.fixture(autouse=True)
+def reset_logging_infrastructure():
+    root = logging.getLogger()
+    manager = root.manager
+
+    root_state = _logger_state(root)
+    disable_level = manager.disable
+
+    logger_states = {
+        name: _logger_state(logger)
+        for name, logger in manager.loggerDict.items()
+        if isinstance(logger, logging.Logger)
+    }
+
+    try:
+        yield
+    finally:
+        _restore_logger(root, root_state)
+        logging.disable(disable_level)
+
+        for name, logger in list(manager.loggerDict.items()):
+            if not isinstance(logger, logging.Logger):
+                continue
+
+            if name in logger_states:
+                _restore_logger(logger, logger_states[name])
+            else:
+                # Reset loggers created during the test.
+                logger.handlers.clear()
+                logger.filters.clear()
+                logger.setLevel(logging.NOTSET)
+                logger.propagate = True
+                logger.disabled = False

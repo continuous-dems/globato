@@ -58,7 +58,7 @@ def preserve_failed_preparation(work, output_dir, request, error):
 
 def native_renderer():
     """Check the real render owner without importing the unrelated CLI."""
-    from globato.hooks.viz.geohillshade import GeoHillshade
+    from globato.viz.perspecto.hooks.geohillshade import GeoHillshade
 
     if not callable(getattr(GeoHillshade, "_process_file_fallback", None)):
         raise RuntimeError("Installed Globato GeoHillshade lacks the required file API")
@@ -178,7 +178,7 @@ def render_perspecto(source, output, *, z_limits=None, max_dimension=None):
             "path": str(output),
             "sha256": digest(output),
             "settings": {**SETTINGS, **options},
-            "renderer": "globato.hooks.viz.geohillshade.GeoHillshade",
+            "renderer": "globato.viz.perspecto.hooks.geohillshade.GeoHillshade",
             "display_grid": display_grid,
         }
     except Exception:
